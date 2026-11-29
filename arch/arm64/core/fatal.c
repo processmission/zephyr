@@ -561,7 +561,7 @@ static bool is_recoverable(struct arch_esf *esf, uint64_t esr, uint64_t far,
 #if defined(CONFIG_EXCEPTION_DEBUG) && defined(CONFIG_ARM_MMU)
 static void dump_ptable_walk(uintptr_t addr)
 {
-	uint64_t ttbr0 = read_ttbr0_el1();
+	uint64_t ttbr0 = IS_ENABLED(CONFIG_ARM64_KERNEL_EL2) ? read_ttbr0_el2() : read_ttbr0_el1();
 	uint64_t *table = (uint64_t *)(ttbr0 & PTE_PHYSADDR_MASK);
 	unsigned int level = BASE_XLAT_LEVEL;
 
@@ -579,9 +579,18 @@ static void dump_ptable_walk(uintptr_t addr)
 			break;
 		}
 		if (level == XLAT_LAST_LEVEL || (pte & PTE_DESC_TYPE_MASK) != PTE_TABLE_DESC) {
+			const char *ap_el = "EL_higher";
+
+			/* AP[1] is RES1 in the single privilege EL2 regime */
+			if (IS_ENABLED(CONFIG_ARM64_KERNEL_EL2)) {
+				ap_el = "EL2";
+			} else if ((pte & PTE_BLOCK_DESC_AP_ELx) != 0ULL) {
+				ap_el = "ELx";
+			}
+
 			EXCEPTION_DUMP("    %s AP=%s%s%s%s",
 				level == XLAT_LAST_LEVEL ? "page" : "block",
-				(pte & PTE_BLOCK_DESC_AP_ELx) ? "ELx" : "EL_higher",
+				ap_el,
 				(pte & PTE_BLOCK_DESC_AP_RO)  ? " RO" : " RW",
 				(pte & PTE_BLOCK_DESC_NG)     ? " nG" : " G",
 				(pte & PTE_BLOCK_DESC_AF)     ? " AF" : "");
@@ -609,6 +618,13 @@ void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 			far = read_far_el1();
 			elr = read_elr_el1();
 			break;
+#ifdef CONFIG_ARM64_KERNEL_EL2
+		case MODE_EL2:
+			esr = read_esr_el2();
+			far = read_far_el2();
+			elr = read_elr_el2();
+			break;
+#endif
 #if !defined(CONFIG_ARMV8_R)
 		case MODE_EL3:
 			esr = read_esr_el3();
