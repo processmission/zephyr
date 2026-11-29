@@ -183,6 +183,21 @@ void gicv3_virt_clear_ppi_pending(struct gicv3_virt_state *gic, uint32_t cpu,
 				  uint32_t irq);
 
 
+bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
+				  uint32_t offset, size_t size,
+				  uint64_t *value);
+bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
+				   uint32_t offset, size_t size,
+				   uint64_t value);
+/** Emulated common CPU-interface register trapped by ICH_HCR_EL2.TC. */
+bool gicv3_virt_gicr_mmio_read(struct gicv3_virt_state *gic,
+				  uint32_t offset, size_t size,
+				  uint64_t *value);
+bool gicv3_virt_gicr_mmio_write(struct gicv3_virt_state *gic,
+				   uint32_t offset, size_t size,
+				   uint64_t value,
+				   uint32_t *cleared_ppis);
+
 /** @endcond */
 
 #ifdef __cplusplus

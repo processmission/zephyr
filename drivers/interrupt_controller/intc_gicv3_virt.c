@@ -987,3 +987,109 @@ void gicv3_clear_active_word_locked(struct gicv3_state *gic, uint32_t cpu,
 		/* Unused INTID range. */
 	}
 }
+
+uint64_t gicv3_access_mask(size_t size)
+{
+	return (size == sizeof(uint64_t)) ? UINT64_MAX :
+		(BIT64(size * (size_t)8U) - 1ULL);
+}
+
+bool gicv3_mmio_access_size_valid(size_t size)
+{
+	return (size == sizeof(uint8_t)) || (size == sizeof(uint16_t)) ||
+	       (size == sizeof(uint32_t)) || (size == sizeof(uint64_t));
+}
+
+bool gicv3_reg_word(uint32_t offset, uint32_t base, size_t count,
+		    size_t size, size_t *index)
+{
+	uint32_t relative;
+
+	if ((size != sizeof(uint32_t)) || (offset < base)) {
+		return false;
+	}
+
+	relative = offset - base;
+	if ((relative % (uint32_t)sizeof(uint32_t)) != 0U) {
+		return false;
+	}
+
+	*index = (size_t)relative / sizeof(uint32_t);
+	return *index < count;
+}
+
+bool gicv3_priority_read(const uint8_t *priority, size_t count,
+			 uint32_t offset, size_t size, uint64_t *value)
+{
+	uint32_t relative;
+	uint64_t data = 0ULL;
+
+	if (!gicv3_mmio_access_size_valid(size) ||
+	    (offset < GICV3_VIRT_GICD_IPRIORITYR)) {
+		return false;
+	}
+
+	relative = offset - GICV3_VIRT_GICD_IPRIORITYR;
+	if (((size_t)relative >= count) || (size > (count - (size_t)relative))) {
+		return false;
+	}
+
+	for (size_t index = 0U; index < size; index++) {
+		data |= (uint64_t)priority[(size_t)relative + index] <<
+			((uint32_t)index * 8U);
+	}
+	*value = data;
+
+	return true;
+}
+
+bool gicv3_priority_write(uint8_t *priority, size_t count,
+			  uint32_t offset, size_t size, uint64_t value,
+			  uint8_t prio_mask)
+{
+	uint32_t relative;
+
+	if (!gicv3_mmio_access_size_valid(size) ||
+	    (offset < GICV3_VIRT_GICD_IPRIORITYR)) {
+		return false;
+	}
+
+	relative = offset - GICV3_VIRT_GICD_IPRIORITYR;
+	if (((size_t)relative >= count) || (size > (count - (size_t)relative))) {
+		return false;
+	}
+
+	for (size_t index = 0U; index < size; index++) {
+		priority[(size_t)relative + index] =
+			(uint8_t)(value >> ((uint32_t)index * 8U)) & prio_mask;
+	}
+
+	return true;
+}
+
+bool gicv3_id_read(uint32_t offset, uint8_t pidr0, uint64_t *value)
+{
+	static const uint8_t ids[] = {
+		0x44U, 0x00U, 0x00U, 0x00U,
+		0x92U, 0xb4U, 0x0bU, 0x00U,
+		0x0dU, 0xf0U, 0x05U, 0xb1U,
+	};
+	size_t index;
+
+	if ((offset < GICV3_VIRT_ID_BASE) ||
+	    (offset > GICV3_VIRT_ID_LAST) || ((offset & 0x3U) != 0U)) {
+		return false;
+	}
+
+	index = ((size_t)offset - (size_t)GICV3_VIRT_ID_BASE) / sizeof(uint32_t);
+	*value = ids[index];
+	if (index == (size_t)GICV3_VIRT_ID_PIDR0_INDEX) {
+		*value = pidr0;
+	} else if (index == (size_t)GICV3_VIRT_ID_PIDR2_INDEX) {
+		*value |= (uint64_t)GICV3_VIRT_ARCH_REVISION << 4U;
+	} else {
+		/* Keep fixed ID value from table. */
+	}
+
+	return true;
+}
