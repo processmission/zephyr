@@ -262,6 +262,18 @@ static inline uint32_t gicv3_deliverable_icfgr_mask(const struct gicv3_state *gi
 }
 
 
+uint64_t gicv3_access_mask(size_t size);
+bool gicv3_mmio_access_size_valid(size_t size);
+bool gicv3_reg_word(uint32_t offset, uint32_t base, size_t count,
+		       size_t size, size_t *index);
+bool gicv3_priority_read(const uint8_t *priority, size_t count,
+			    uint32_t offset, size_t size, uint64_t *value);
+bool gicv3_priority_write(uint8_t *priority, size_t count,
+			  uint32_t offset, size_t size, uint64_t value,
+			  uint8_t prio_mask);
+bool gicv3_id_read(uint32_t offset, uint8_t pidr0, uint64_t *value);
+
+
 int gicv3_irq_is_active_locked(
 	const struct gicv3_state *gic, uint32_t cpu, uint32_t irq, bool *active);
 bool gicv3_any_resident(const struct gicv3_state *gic);
