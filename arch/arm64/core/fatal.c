@@ -432,7 +432,11 @@ static bool z_arm64_stack_corruption_check(struct arch_esf *esf, uint64_t esr, u
 			 * a new nested exception triggered by FPU accessing (var_args).
 			 */
 			arch_flush_local_fpu();
-			write_cpacr_el1(read_cpacr_el1() | CPACR_EL1_FPEN);
+			if (IS_ENABLED(CONFIG_ARM64_KERNEL_EL2)) {
+				write_cptr_el2(read_cptr_el2() & ~CPTR_TFP_BIT);
+			} else {
+				write_cpacr_el1(read_cpacr_el1() | CPACR_EL1_FPEN);
+			}
 #endif
 			arch_curr_cpu()->arch.corrupted_sp = 0UL;
 			EXCEPTION_DUMP("STACK OVERFLOW FROM KERNEL,"
@@ -607,7 +611,7 @@ void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 	uint64_t esr = 0;
 	uint64_t elr = 0;
 	uint64_t far = 0;
-	uint64_t el;
+	uint64_t el = 0U;
 
 	if (reason != K_ERR_SPURIOUS_IRQ) {
 		el = read_currentel();
@@ -685,6 +689,30 @@ void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 	esf_unwind(esf);
 #endif /* CONFIG_EXCEPTION_STACK_TRACE */
 #endif /* CONFIG_EXCEPTION_DEBUG */
+
+#ifdef CONFIG_FPU_SHARING
+	if (IS_ENABLED(CONFIG_ARM64_KERNEL_EL2) &&
+	    reason != K_ERR_SPURIOUS_IRQ && GET_EL(el) == MODE_EL2) {
+		unsigned int key = arch_irq_lock();
+		uint64_t cptr;
+
+		/*
+		 * Flush live FPU ownership, clear CPTR_EL2.TFP (and TZ when
+		 * SVE is enabled) so z_fatal_error() does not take a nested
+		 * lazy FPU/SVE trap, and restore the faulting ESR_EL2
+		 * clobbered by EXCEPTION_DUMP().
+		 */
+		arch_flush_local_fpu();
+		cptr = read_cptr_el2() & ~CPTR_TFP_BIT;
+		if (IS_ENABLED(CONFIG_ARM64_SVE)) {
+			cptr &= ~CPTR_EL2_TZ_BIT;
+		}
+		write_cptr_el2(cptr);
+		barrier_isync_fence_full();
+		write_esr_el2(esr);
+		arch_irq_unlock(key);
+	}
+#endif
 
 	z_fatal_error(reason, esf);
 }
