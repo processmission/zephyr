@@ -15,7 +15,7 @@
 
 static uint32_t spi_accessible_mask(const struct gicv3_state *gic, size_t word)
 {
-	return gic->vspi_mask[word];
+	return gic->spi_owned[word] | gic->vspi_mask[word];
 }
 
 
@@ -248,6 +248,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		 * Group 1 Non-secure enable is writable.
 		 */
 		state->gicd_ctlr = (uint32_t)value & GICV3_VIRT_DISTRIBUTOR_ENABLE;
+		gicv3_spi_physical_sync_locked(state);
 		if ((state->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) == 0U) {
 			/*
 			 * Disabling the Group 1 distributor view must retract
@@ -275,6 +276,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISENABLER, size, &index)) {
 		state->spi_enable[index] |= (uint32_t)value &
 					    spi_accessible_mask(state, index);
+		gicv3_spi_physical_sync_locked(state);
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICENABLER, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
@@ -292,8 +294,10 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 
 		state->spi_enable[index] &= ~mask;
 		gicv3_unqueue_pending_word_locked(state, 0U, base_irq, mask);
+		gicv3_spi_physical_sync_locked(state);
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISPENDR, size, &index)) {
 		uint32_t mask = (uint32_t)value & spi_accessible_mask(state, index);
+		uint32_t shadow;
 		uint32_t promoted;
 		uint32_t base_irq = GICV3_VIRT_SPI_BASE + ((uint32_t)index * 32U);
 
@@ -306,9 +310,18 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 			handled = false;
 			goto out;
 		}
+		/*
+		 * A physically backed SPI pends in the physical distributor
+		 * until the Host acknowledges it; only its virtual counterpart
+		 * enters the software shadow state directly.
+		 */
+		shadow = state->physical ? (mask & ~state->spi_owned[index]) : mask;
 		promoted = gicv3_promote_pending_word_locked(state, 0U,
-							     base_irq, mask);
-		state->spi_pending[index] |= mask & ~promoted;
+							     base_irq, shadow);
+		state->spi_pending[index] |= shadow & ~promoted;
+		gicv3_spi_physical_write_bits_locked(state, index,
+						     GICV3_VIRT_GICD_ISPENDR,
+						     mask);
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICPENDR, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
@@ -321,6 +334,9 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		base_irq = GICV3_VIRT_SPI_BASE + ((uint32_t)index * 32U);
 
 		gicv3_clear_pending_word_locked(state, 0U, base_irq, mask);
+		gicv3_spi_physical_write_bits_locked(state, index,
+						     GICV3_VIRT_GICD_ICPENDR,
+						     mask);
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISACTIVER, size, &index)) {
 		uint32_t mask;
 
@@ -331,6 +347,12 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		mask = (uint32_t)value & spi_accessible_mask(state, index);
 
 		state->spi_active[index] |= mask;
+		if (state->physical) {
+			state->spi_phys_active[index] |= mask & state->spi_owned[index];
+		}
+		gicv3_spi_physical_write_bits_locked(state, index,
+						     GICV3_VIRT_GICD_ISACTIVER,
+						     mask);
 	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICACTIVER, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
@@ -364,6 +386,14 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 			    !gicv3_spi_accessible(state, cfg_intid)) {
 				continue;
 			}
+			/*
+			 * An owned SPI keeps the validated physical trigger
+			 * mode, so Guest writes cannot turn a level passthrough
+			 * into an edge interrupt.
+			 */
+			if (gicv3_spi_owned(state, cfg_intid)) {
+				continue;
+			}
 			new_cfg = (uint8_t)(((uint32_t)value >> (bit * 2U)) & 3U);
 			if (new_cfg != state->spi_config[cfg_intid]) {
 				gicv3_unqueue_pending_lr_locked(state, 0U,
@@ -391,6 +421,13 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		vcpu = gicv3_affinity_to_vcpu_locked(state, route);
 		if (gicv3_spi_accessible(state, intid) && (vcpu >= 0)) {
 			state->spi_route[intid] = route;
+			if (gicv3_spi_owned(state, intid)) {
+				gicv3_spi_physical_configure_locked(state, intid);
+				if (state->route_cb != NULL) {
+					state->route_cb(intid, (uint32_t)vcpu,
+							state->route_user_data);
+				}
+			}
 		}
 	} else {
 		handled = false;
@@ -426,6 +463,16 @@ static uint32_t pending_spi_word(struct gicv3_state *gic, size_t word)
 	uint32_t pending = gic->spi_pending[word];
 	uint32_t base_irq = GICV3_VIRT_SPI_BASE + ((uint32_t)word * 32U);
 	uint32_t level_bits = gic->spi_level[word];
+
+	if (gic->physical) {
+		/*
+		 * A Guest-asserted physical SPI waits in the distributor until
+		 * the Host acknowledges it, so mirror the hardware pending
+		 * state instead of only the software shadow bits.
+		 */
+		pending |= gicv3_spi_physical_read_bits_locked(
+			gic, word, GICV3_VIRT_GICD_ISPENDR);
+	}
 
 	while (level_bits != 0U) {
 		uint32_t bit = (uint32_t)find_lsb_set(level_bits) - 1U;

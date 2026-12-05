@@ -49,6 +49,46 @@ struct gicv3_virt_cpuif_host_state {
 	uint64_t opaque[GICV3_VIRT_CPUIF_HOST_STORAGE_WORDS];
 };
 
+/**
+ * @brief One physical SPI assigned directly to a VM.
+ *
+ * Direct SPIs use vINTID == pINTID.  The guest irq is retained for validation
+ * and diagnostics; the runtime path uses the physical number for both sides.
+ */
+struct gicv3_virt_spi_owner {
+	uint32_t host_irq;
+	uint32_t guest_irq;
+	uint8_t priority;
+};
+
+/** One guest-only virtual SPI. */
+struct gicv3_virt_vspi {
+	uint32_t intid;
+	uint8_t priority;
+};
+
+/** Callback notified when an owned physical SPI's Guest route changes. */
+typedef void (*gicv3_virt_route_cb_t)(uint32_t intid, uint32_t vcpu,
+				      void *user_data);
+
+/** Static ownership configuration for one VM vGIC. */
+struct gicv3_virt_config {
+	/** Physical SPIs assigned to this VM. */
+	const struct gicv3_virt_spi_owner *spis;
+	size_t spi_count;
+	/** Guest-only virtual SPIs. */
+	const struct gicv3_virt_vspi *vspis;
+	size_t vspi_count;
+	/** Physical MPIDR affinity of each vCPU, indexed by vCPU. */
+	const uint64_t *phys_affinities;
+	size_t affinity_count;
+	/** Program the physical distributor for owned SPIs. */
+	bool apply_physical;
+	/** Optional callback invoked when a physical SPI route changes. */
+	gicv3_virt_route_cb_t route_cb;
+	/** Opaque context pointer passed to @p route_cb. */
+	void *user_data;
+};
 
 /*
  * The caller runs the Guest with HCR_EL2.IMO and HCR_EL2.FMO set, so Guest
@@ -65,7 +105,33 @@ int gicv3_virt_init(struct gicv3_virt_state *gic,
 		       const uint64_t *affinities, uint32_t maintenance_irq,
 		       uint64_t deliverable_irqs);
 
+/**
+ * @brief Replace the default ownership with explicit physical and virtual SPIs.
+ *
+ * The default state after gicv3_virt_init() enables the first 32 virtual
+ * SPIs in vspi_mask and owns no physical SPIs (physical is false), so
+ * standalone driver users keep virtual SPI coverage.  A ZVisor VM always
+ * calls this function with the generated assignment before it starts, which
+ * replaces that default, assigns the physical SPIs and also enables
+ * ICH_HCR_EL2.TC common CPU interface register trapping.
+ *
+ * @param gic Virtual GIC instance to configure.
+ * @param config Static SPI ownership, virtual SPI and affinity table.
+ * @param boot_cpu Boot vCPU index receiving initial SPI routes.
+ *
+ * @retval 0 Ownership configuration succeeded.
+ * @retval -EINVAL Invalid configuration, INTID or vCPU affinity.
+ * @retval -ENOTSUP A physical vCPU affinity uses Aff0 >= 16 while the GIC
+ *                  does not implement range-selected SGIs.
+ * @retval -EBUSY A vCPU is resident or synchronizing MMIO.
+ */
+int gicv3_virt_configure(struct gicv3_virt_state *gic,
+			 const struct gicv3_virt_config *config,
+			 uint32_t boot_cpu);
 
+int gicv3_virt_start(struct gicv3_virt_state *gic);
+int gicv3_virt_stop(struct gicv3_virt_state *gic);
+int gicv3_virt_destroy(struct gicv3_virt_state *gic);
 int gicv3_virt_reset(struct gicv3_virt_state *gic);
 int gicv3_virt_cpu_reset(struct gicv3_virt_state *gic, uint32_t cpu);
 
@@ -182,6 +248,48 @@ int gicv3_virt_set_ppi_level(struct gicv3_virt_state *gic, uint32_t cpu,
 void gicv3_virt_clear_ppi_pending(struct gicv3_virt_state *gic, uint32_t cpu,
 				  uint32_t irq);
 
+/** True when @p intid is a physical SPI owned by this VM. */
+bool gicv3_virt_irq_owned(struct gicv3_virt_state *gic, uint32_t intid);
+
+/** Return the vCPU currently selected by the Guest IROUTER, or -1. */
+int gicv3_virt_irq_vcpu(struct gicv3_virt_state *gic, uint32_t intid);
+
+/**
+ * @brief Record a physical SPI acknowledged by the Host IRQ path.
+ *
+ * The Host has already performed the priority drop.  The interrupt remains
+ * physically active until the target Guest performs its EOI.
+ *
+ * @param gic Virtual GIC instance owning the physical SPI.
+ * @param intid Physical interrupt identifier acknowledged by the Host.
+ * @param vcpu Target vCPU index selected by the VM route.
+ *
+ * @retval 0 The interrupt was accepted and queued for the target vCPU.
+ * @retval -EINVAL The INTID is not owned by this VM, or @p vcpu is not the
+ *         current route target.
+ * @retval -EAGAIN The VM vGIC lifecycle is stopped.
+ */
+int gicv3_virt_phy_irq_enter(struct gicv3_virt_state *gic, uint32_t intid,
+			     uint32_t vcpu);
+
+/**
+ * @brief Record a physical SPI acknowledged against its current VM route.
+ *
+ * The Host acknowledges the physical interrupt and drops its priority, while
+ * the target Guest completes the physical deactivation.  Resolving the route
+ * and recording the acknowledgment under the same lock keeps a concurrent
+ * Guest IROUTER update from queuing the delivery on the previous vCPU.
+ *
+ * @param gic Virtual GIC instance owning the physical SPI.
+ * @param intid Physical interrupt identifier acknowledged by the Host.
+ * @param target_vcpu Receives the vCPU selected by the current VM route.
+ *
+ * @retval 0 The interrupt was accepted and queued for @p target_vcpu.
+ * @retval -EINVAL The INTID is not owned or the route selects no vCPU.
+ * @retval -EAGAIN The VM vGIC lifecycle is stopped.
+ */
+int gicv3_virt_phy_irq_enter_routed(struct gicv3_virt_state *gic,
+				    uint32_t intid, uint32_t *target_vcpu);
 
 bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 				  uint32_t offset, size_t size,
