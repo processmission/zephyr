@@ -84,6 +84,7 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 {
 	extern void z_arm64_exit_exc(void);
 	struct arch_esf *pInitCtx;
+	uintptr_t stack_buf;
 
 	/*
 	 * Clean the thread->arch to avoid unexpected behavior because the
@@ -99,6 +100,25 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 	 */
 
 	pInitCtx = Z_STACK_PTR_TO_FRAME(struct arch_esf, stack_ptr);
+
+	/*
+	 * The initial exception frame occupies the top of the usable stack.
+	 * Refuse to create a thread whose stack cannot hold it instead of
+	 * writing below the stack buffer into the reserved area.
+	 */
+#ifdef CONFIG_USERSPACE
+	if (z_stack_is_user_capable(stack)) {
+		stack_buf = (uintptr_t)K_THREAD_STACK_BUFFER(stack);
+	} else {
+		stack_buf = (uintptr_t)K_KERNEL_STACK_BUFFER(stack);
+	}
+#else
+	stack_buf = (uintptr_t)K_KERNEL_STACK_BUFFER(stack);
+#endif
+
+	if (unlikely((uintptr_t)pInitCtx < stack_buf)) {
+		k_panic();
+	}
 
 	pInitCtx->x0 = (uint64_t)entry;
 	pInitCtx->x1 = (uint64_t)p1;
@@ -126,8 +146,13 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
 	pInitCtx->elr = (uint64_t)z_thread_entry;
 #endif
 
+#ifdef CONFIG_ARM64_KERNEL_EL2
+	/* Keep using SP_EL2 */
+	pInitCtx->spsr = SPSR_MODE_EL2H | DAIF_FIQ_BIT;
+#else
 	/* Keep using SP_EL1 */
 	pInitCtx->spsr = SPSR_MODE_EL1H | DAIF_FIQ_BIT;
+#endif
 
 	/* thread birth happens through the exception return path */
 	thread->arch.exception_depth = 1;

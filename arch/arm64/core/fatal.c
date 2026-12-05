@@ -432,7 +432,11 @@ static bool z_arm64_stack_corruption_check(struct arch_esf *esf, uint64_t esr, u
 			 * a new nested exception triggered by FPU accessing (var_args).
 			 */
 			arch_flush_local_fpu();
-			write_cpacr_el1(read_cpacr_el1() | CPACR_EL1_FPEN);
+			if (IS_ENABLED(CONFIG_ARM64_KERNEL_EL2)) {
+				write_cptr_el2(read_cptr_el2() & ~CPTR_TFP_BIT);
+			} else {
+				write_cpacr_el1(read_cpacr_el1() | CPACR_EL1_FPEN);
+			}
 #endif
 			arch_curr_cpu()->arch.corrupted_sp = 0UL;
 			EXCEPTION_DUMP("STACK OVERFLOW FROM KERNEL,"
@@ -561,7 +565,7 @@ static bool is_recoverable(struct arch_esf *esf, uint64_t esr, uint64_t far,
 #if defined(CONFIG_EXCEPTION_DEBUG) && defined(CONFIG_ARM_MMU)
 static void dump_ptable_walk(uintptr_t addr)
 {
-	uint64_t ttbr0 = read_ttbr0_el1();
+	uint64_t ttbr0 = IS_ENABLED(CONFIG_ARM64_KERNEL_EL2) ? read_ttbr0_el2() : read_ttbr0_el1();
 	uint64_t *table = (uint64_t *)(ttbr0 & PTE_PHYSADDR_MASK);
 	unsigned int level = BASE_XLAT_LEVEL;
 
@@ -593,6 +597,23 @@ static void dump_ptable_walk(uintptr_t addr)
 }
 #endif
 
+/*
+ * A demand-paging fault may only be resolved and returned from while the
+ * interrupted FP/SIMD state is preserved. Once the vCPU exception depth
+ * exceeds the per-CPU save slots, the state was left untouched, so resuming
+ * would run the interrupted code with clobbered registers.
+ */
+static inline bool demand_paging_recovery_allowed(void)
+{
+#ifdef CONFIG_ARM64_GUEST_CTX
+	if (arch_curr_cpu()->arch.nested_fp_overflow != 0U) {
+		return false;
+	}
+#endif
+
+	return true;
+}
+
 void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 {
 	uint64_t esr = 0;
@@ -609,6 +630,13 @@ void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 			far = read_far_el1();
 			elr = read_elr_el1();
 			break;
+#ifdef CONFIG_ARM64_KERNEL_EL2
+		case MODE_EL2:
+			esr = read_esr_el2();
+			far = read_far_el2();
+			elr = read_elr_el2();
+			break;
+#endif
 #if !defined(CONFIG_ARMV8_R)
 		case MODE_EL3:
 			esr = read_esr_el3();
@@ -631,6 +659,7 @@ void z_arm64_fatal_error(unsigned int reason, struct arch_esf *esf)
 
 		if (IS_ENABLED(CONFIG_DEMAND_PAGING) &&
 		    reason != K_ERR_STACK_CHK_FAIL &&
+		    demand_paging_recovery_allowed() &&
 		    z_arm64_do_demand_paging(esf, esr, far)) {
 			return;
 		}
