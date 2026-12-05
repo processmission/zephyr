@@ -31,6 +31,9 @@
 #include <zephyr/sys/barrier.h>
 #include <zephyr/irq.h>
 #include "boot.h"
+#if defined(CONFIG_ARM64_VCPU)
+#include "zvisor/switch.h"
+#endif
 
 #define INV_MPID	UINT64_MAX
 
@@ -289,9 +292,35 @@ static void send_ipi(unsigned int ipi, uint32_t cpu_bitmap)
 	}
 }
 
+#if defined(CONFIG_ARM64_VCPU)
+static atomic_t el2_timer_handoff_cpu0;
+
+void z_arm64_el2_timer_handoff_cpu0(void)
+{
+	(void)atomic_set(&el2_timer_handoff_cpu0, 1);
+	barrier_dsync_fence_full();
+	send_ipi(SGI_SCHED_IPI, BIT(0));
+}
+#endif
+
 void z_arm64_sched_ipi_handler(const void *unused)
 {
 	ARG_UNUSED(unused);
+
+#if defined(CONFIG_ARM64_VCPU)
+	if (arch_curr_cpu()->id == 0U &&
+	    atomic_clear(&el2_timer_handoff_cpu0) != 0) {
+		/*
+		 * A dedicated secondary vCPU core masked its Host EL2 physical
+		 * timer before entering native WFI while holding an unmasked
+		 * compare deadline. Trigger the local EL2 timer ISR on CPU 0 so
+		 * timer_core_announce() reprograms CPU 0 for the next timeout.
+		 */
+		write_cnthp_cval_el2(0ULL);
+		write_cnthp_ctl_el2(CNTV_CTL_ENABLE_BIT);
+		barrier_isync_fence_full();
+	}
+#endif
 
 	z_sched_ipi();
 }
