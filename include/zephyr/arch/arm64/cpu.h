@@ -219,6 +219,7 @@
 #define ICC_SRE_ELx_DIB_BIT	BIT(2)
 #define ICC_SRE_ELx_EN_BIT	BIT(3) /**< ICC SRE Enable */
 #define ICC_CTLR_EL1_EOI_MODE	BIT(1)
+#define ICC_CTLR_EL1_RSS	BIT(18)
 
 /* ICC SGI macros */
 #define SGIR_TGT_MASK		(0xffff)
