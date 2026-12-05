@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+# SPDX-License-Identifier: Apache-2.0
+
+config GIC_V3_VIRT
+	bool "GICv3 virtual interrupt controller"
+	depends on ARM64 && GIC_V3
+	depends on !GIC_V3_ITS
+	help
+	  Software model of a GICv3 distributor and redistributors together with
+	  the ARM64 virtual CPU interface (ICH_*_EL2). Supports up to 64 vCPUs,
+	  the private SGI/PPI bank, and virtual or owned physical SPIs.

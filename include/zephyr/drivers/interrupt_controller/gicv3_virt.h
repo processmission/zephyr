@@ -1,0 +1,192 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#ifndef ZEPHYR_INCLUDE_DRIVERS_INTERRUPT_CONTROLLER_GICV3_VIRT_H_
+#define ZEPHYR_INCLUDE_DRIVERS_INTERRUPT_CONTROLLER_GICV3_VIRT_H_
+
+/**
+ * @file
+ * @brief Internal GICv3 virtualization interface
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** @cond INTERNAL_HIDDEN */
+
+#define GICV3_VIRT_GICD_SIZE          0x00010000U
+#define GICV3_VIRT_GICR_FRAME_SIZE    0x00020000U
+#define GICV3_VIRT_GICR_SGI_BASE      0x00010000U
+#define GICV3_VIRT_SPI_BASE           32U
+#define GICV3_VIRT_IRQ_COUNT          64U
+#define GICV3_VIRT_MAX_INTID          1024U
+#define GICV3_VIRT_MAX_ASSIGNED_INTID 1020U
+#define GICV3_VIRT_VIRTUAL_SPI_MAX    64U
+#define GICV3_VIRT_MAX_OWNED_SPIS     64U
+#define GICV3_VIRT_MAX_VCPUS          64U
+
+/* The concrete layout remains private to the driver. */
+#define GICV3_VIRT_STATE_STORAGE_WORDS      2560U
+#define GICV3_VIRT_CPU_STORAGE_WORDS        128U
+#define GICV3_VIRT_CPUIF_HOST_STORAGE_WORDS 32U
+
+struct gicv3_virt_state {
+	uint64_t opaque[GICV3_VIRT_STATE_STORAGE_WORDS];
+};
+
+struct gicv3_virt_cpu_state {
+	uint64_t opaque[GICV3_VIRT_CPU_STORAGE_WORDS];
+};
+
+struct gicv3_virt_cpuif_host_state {
+	uint64_t opaque[GICV3_VIRT_CPUIF_HOST_STORAGE_WORDS];
+};
+
+
+/*
+ * The caller runs the Guest with HCR_EL2.IMO and HCR_EL2.FMO set, so Guest
+ * writes to ICC_SGI0R_EL1, ICC_SGI1R_EL1 and ICC_ASGI1R_EL1 trap to EL2
+ * instead of reaching the physical GIC. Standalone gicv3_virt_init() keeps
+ * ICH_HCR_EL2.TC clear; gicv3_virt_configure() enables TC to trap common CPU
+ * interface registers.
+ *
+ * Each affinity uses the MPIDR_EL1 field layout: Aff3 in bits [39:32] and
+ * Aff2 to Aff0 in bits [23:0]. Other bits must be zero.
+ */
+int gicv3_virt_init(struct gicv3_virt_state *gic,
+		       struct gicv3_virt_cpu_state *cpus, size_t cpu_count,
+		       const uint64_t *affinities, uint32_t maintenance_irq,
+		       uint64_t deliverable_irqs);
+
+
+int gicv3_virt_reset(struct gicv3_virt_state *gic);
+int gicv3_virt_cpu_reset(struct gicv3_virt_state *gic, uint32_t cpu);
+
+/** Claim a quiescent MMIO view; retry -EAGAIN after notifying resident CPUs. */
+int gicv3_virt_sync_begin(struct gicv3_virt_state *gic, uint32_t cpu);
+void gicv3_virt_sync_end(struct gicv3_virt_state *gic, uint32_t cpu);
+uint64_t gicv3_virt_send_sgi(struct gicv3_virt_state *gic, uint32_t source,
+			       uint64_t value);
+
+int gicv3_virt_cpuif_load(
+	struct gicv3_virt_state *gic, uint32_t cpu,
+	struct gicv3_virt_cpuif_host_state *host);
+int gicv3_virt_cpuif_save(
+	struct gicv3_virt_state *gic, uint32_t cpu,
+	const struct gicv3_virt_cpuif_host_state *host,
+	uint32_t *cleared_ppis);
+int gicv3_virt_cpuif_save_released(
+	struct gicv3_virt_state *gic, uint32_t cpu,
+	const struct gicv3_virt_cpuif_host_state *host,
+	uint32_t *cleared_ppis, uint64_t *released_spis);
+
+void gicv3_virt_set_ppi_pending(struct gicv3_virt_state *gic,
+				    uint32_t cpu, uint32_t irq);
+
+/**
+ * @brief Report whether an interrupt is active for a vCPU.
+ *
+ * ICH_LRn_EL2 is banked per PE. A vCPU resident on the local PE is read
+ * through its live list registers; an idle vCPU through its saved copy. A
+ * vCPU resident on another PE cannot be observed from here, because ARMv8
+ * provides no cross-PE access to those registers.
+ *
+ * @param gic Virtual GIC instance to inspect.
+ * @param cpu vCPU index whose interface and private state are checked.
+ * @param intid Virtual interrupt ID to query.
+ * @param active Destination for the observed active state.
+ *
+ * @retval 0 The state was read and stored in @p active.
+ * @retval -EINVAL NULL argument or out-of-range CPU or INTID.
+ * @retval -EBUSY The vCPU is resident on another PE.
+ */
+int gicv3_virt_irq_is_active(struct gicv3_virt_state *gic,
+			     uint32_t cpu, uint32_t intid, bool *active);
+
+/**
+ * @brief Check whether a vCPU has a virtual interrupt waiting for delivery.
+ *
+ * The caller uses this before parking a vCPU in a Guest idle state: an
+ * interrupt that is already pending in a list register or in the virtual
+ * distributor must not be missed while the vCPU sleeps.
+ *
+ * @note This inspects the software shadow state. A vCPU that is currently
+ * resident may have hardware list registers that are newer than the shadow;
+ * call gicv3_virt_cpuif_save() before querying such a vCPU.
+ *
+ * @param gic Virtual GIC instance to inspect.
+ * @param cpu vCPU index whose interface and private state are checked.
+ *
+ * @retval true A deliverable interrupt is pending for @p cpu.
+ * @retval false No interrupt is pending, or the vCPU cannot receive one.
+ */
+bool gicv3_virt_cpu_has_pending(struct gicv3_virt_state *gic, uint32_t cpu);
+
+int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
+			      uint32_t irq, bool asserted);
+
+/**
+ * @brief Latch one pending instance of a virtual SPI.
+ *
+ * The interrupt becomes pending as through a GICD_ISPENDR write, whatever
+ * trigger mode the Guest has programmed in GICD_ICFGR. The pending state
+ * survives a later GICD_ICFGR write and stays latched while the SPI is
+ * disabled, so an edge raised before the Guest configures the SPI is
+ * delivered once the Guest enables it. An instance that is already pending
+ * in a list register absorbs the new one.
+ *
+ * @param gic Virtual GIC instance owning the virtual SPI.
+ * @param irq Virtual SPI identifier.
+ *
+ * @retval 0 The SPI is pending.
+ * @retval -EINVAL NULL @p gic, or @p irq is not a virtual SPI of @p gic.
+ */
+int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq);
+
+/**
+ * @brief Set or clear the level state of a private interrupt.
+ *
+ * A level-sensitive PPI remains pending while its level input is asserted.
+ * Clearing the level drops the level-backed pending instances that are queued
+ * in the vCPU list registers without converting them into software pending.
+ *
+ * @param gic Virtual GIC instance owning the private interrupt.
+ * @param cpu vCPU index whose banked private interrupt state is updated.
+ * @param irq Private interrupt identifier in the range 0..31.
+ * @param asserted True to assert the level input, false to deassert it.
+ *
+ * @retval 0 The level state was updated.
+ * @retval -EINVAL The vCPU, INTID or deliverable mask is invalid.
+ */
+int gicv3_virt_set_ppi_level(struct gicv3_virt_state *gic, uint32_t cpu,
+			     uint32_t irq, bool asserted);
+
+/**
+ * @brief Clear a software-pending private interrupt.
+ *
+ * The level input is left untouched, so an asserted level reasserts the
+ * interrupt while a software-pending instance is removed from the shadow bank
+ * and from any queued list register.
+ *
+ * @param gic Virtual GIC instance owning the private interrupt.
+ * @param cpu vCPU index whose banked private interrupt state is updated.
+ * @param irq Private interrupt identifier in the range 0..31.
+ */
+void gicv3_virt_clear_ppi_pending(struct gicv3_virt_state *gic, uint32_t cpu,
+				  uint32_t irq);
+
+
+/** @endcond */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZEPHYR_INCLUDE_DRIVERS_INTERRUPT_CONTROLLER_GICV3_VIRT_H_ */
