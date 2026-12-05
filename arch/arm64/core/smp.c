@@ -67,15 +67,19 @@ struct boot_params {
 	arch_cpustart_t fn;
 	void *arg;
 	int cpu_num;
+	uint64_t primary_mpid;
 };
 
 /* Offsets used in reset.S */
 BUILD_ASSERT(offsetof(struct boot_params, mpid) == BOOT_PARAM_MPID_OFFSET);
 BUILD_ASSERT(offsetof(struct boot_params, sp) == BOOT_PARAM_SP_OFFSET);
 BUILD_ASSERT(offsetof(struct boot_params, voting) == BOOT_PARAM_VOTING_OFFSET);
+BUILD_ASSERT(offsetof(struct boot_params, primary_mpid) ==
+	     BOOT_PARAM_PRIMARY_MPID_OFFSET);
 
 volatile struct boot_params __aligned(L1_CACHE_BYTES) arm64_cpu_boot_params = {
 	.mpid = -1,
+	.primary_mpid = -1,
 };
 
 const uint64_t cpu_node_list[] = {
@@ -88,6 +92,11 @@ BUILD_ASSERT(ARRAY_SIZE(cpu_node_list) == DT_CHILD_NUM_STATUS_OKAY(DT_PATH(cpus)
 static uint64_t cpu_map[CONFIG_MP_MAX_NUM_CPUS] = {
 	[0 ... (CONFIG_MP_MAX_NUM_CPUS - 1)] = INV_MPID
 };
+
+bool arm64_cpu_boot_is_primary(void)
+{
+	return MPIDR_TO_CORE(GET_MPIDR()) == arm64_cpu_boot_params.primary_mpid;
+}
 
 /* Called from Zephyr initialization */
 void arch_cpu_start(int cpu_num, k_thread_stack_t *stack, int sz,
