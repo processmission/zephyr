@@ -1200,13 +1200,29 @@ static ALWAYS_INLINE void invalidate_boot_stack(void)
 
 	/* sp - 1: an empty stack has sp at its slot top, i.e. the next slot's base */
 	i = (sp - 1U - (uintptr_t)z_interrupt_stacks) / sizeof(z_interrupt_stacks[0]);
-	if (i >= ARRAY_SIZE(z_interrupt_stacks)) {
+	if (i < ARRAY_SIZE(z_interrupt_stacks)) {
+		/* MMU off: prior stack writes must complete before DC IVAC */
+		barrier_dmem_fence_full();
+		(void)arch_dcache_invd_range(z_interrupt_stacks[i],
+					     sizeof(z_interrupt_stacks[i]));
 		return;
 	}
 
-	/* MMU off: prior stack writes must complete before DC IVAC */
-	barrier_dmem_fence_full();
-	(void)arch_dcache_invd_range(z_interrupt_stacks[i], sizeof(z_interrupt_stacks[i]));
+#if defined(CONFIG_MP_MAX_NUM_CPUS) && (CONFIG_MP_MAX_NUM_CPUS > 1)
+	uintptr_t base;
+	uintptr_t top;
+
+	if (arm64_cpu_boot_stack_range(&base, &top) && sp >= base && sp < top) {
+		/*
+		 * Custom boot stacks passed to arch_cpu_start() live outside
+		 * z_interrupt_stacks; invalidate the full [base, top) range so
+		 * cache-line-aligned kernel stacks do not trigger partial-line
+		 * writebacks over the active uncached boot frame.
+		 */
+		barrier_dmem_fence_full();
+		(void)arch_dcache_invd_range((void *)base, top - base);
+	}
+#endif
 }
 
 static void enable_mmu_el1(struct arm_mmu_ptables *ptables, unsigned int flags)
