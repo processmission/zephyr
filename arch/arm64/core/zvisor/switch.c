@@ -13,6 +13,7 @@
 #include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/barrier.h>
+#include <kernel_arch_func.h>
 
 #include "switch.h"
 
@@ -126,7 +127,6 @@ static void el2_state_restore(const struct el2_host_state *state)
 	barrier_isync_fence_full();
 	write_vtcr_el2(state->vtcr);
 	write_vttbr_el2(state->vttbr);
-	write_cptr_el2(state->cptr);
 	write_sysreg(state->mdcr, mdcr_el2);
 	write_cntvoff_el2(state->cntvoff);
 	write_cnthctl_el2(state->cnthctl);
@@ -404,6 +404,8 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 	host_sp_el0 = read_sp_el0();
 	el1_state_restore(&ctx->el1);
 	guest_timer_restore(ctx);
+	/* Release the local FP owner while the Host thread pointers are live. */
+	arch_flush_local_fpu();
 	host_tpidr_el0 = read_sysreg(tpidr_el0);
 	host_tpidr_el1 = read_sysreg(tpidr_el1);
 	host_tpidrro_el0 = read_tpidrro_el0();
@@ -425,9 +427,6 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 			 "mrs %2, tpidrro_el0"
 			 : "=r"(guest_tpidr_el0), "=r"(guest_tpidr_el1),
 			   "=r"(guest_tpidrro) : : "memory");
-	ctx->el1.tpidr_el0 = guest_tpidr_el0;
-	ctx->el1.tpidr_el1 = guest_tpidr_el1;
-	ctx->el1.tpidrro_el0 = guest_tpidrro;
 	__asm__ volatile("msr tpidr_el0, %0\n\t"
 			 "msr tpidr_el1, %1\n\t"
 			 "msr tpidrro_el0, %2\n\t"
@@ -435,6 +434,15 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 			 : : "r"(host_tpidr_el0),
 			     "r"(host_tpidr_el1),
 			     "r"(host_tpidrro_el0) : "memory");
+	/*
+	 * The trampoline returns with TFP clear. Restore the Host controls
+	 * with FP trapped until the current thread acquires ownership again.
+	 */
+	write_cptr_el2(host_el2.cptr | CPTR_TFP_BIT);
+	barrier_isync_fence_full();
+	ctx->el1.tpidr_el0 = guest_tpidr_el0;
+	ctx->el1.tpidr_el1 = guest_tpidr_el1;
+	ctx->el1.tpidrro_el0 = guest_tpidrro;
 	guest_timer_save(ctx);
 	el1_state_save(&ctx->el1);
 	write_sp_el0(host_sp_el0);

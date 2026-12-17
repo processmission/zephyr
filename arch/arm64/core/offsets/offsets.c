@@ -32,9 +32,6 @@
 #include <zephyr/arch/arm64/thread.h>
 
 GEN_OFFSET_SYM(_thread_arch_t, exception_depth);
-#if defined(CONFIG_FPU_SHARING) || defined(CONFIG_ARM64_VCPU)
-GEN_OFFSET_SYM(_thread_arch_t, saved_fp_context);
-#endif
 
 GEN_NAMED_OFFSET_SYM(_callee_saved_t, x19, x19_x20);
 GEN_NAMED_OFFSET_SYM(_callee_saved_t, x21, x21_x22);
@@ -66,10 +63,6 @@ GEN_NAMED_OFFSET_SYM(_esf_t, x6, x6_x7);
 GEN_NAMED_OFFSET_SYM(_esf_t, x4, x4_x5);
 GEN_NAMED_OFFSET_SYM(_esf_t, x2, x2_x3);
 GEN_NAMED_OFFSET_SYM(_esf_t, x0, x0_x1);
-#ifdef CONFIG_ARM64_VCPU
-GEN_OFFSET_SYM(_cpu_arch_t, nested_fp);
-GEN_OFFSET_SYM(_cpu_arch_t, nested_fp_overflow);
-#endif
 
 GEN_ABSOLUTE_SYM(___esf_t_SIZEOF, sizeof(_esf_t));
 
@@ -92,12 +85,10 @@ GEN_NAMED_OFFSET_SYM(arm_smccc_res_t, a6, a6_a7);
 
 #endif /* CONFIG_HAS_ARM_SMCCC */
 
-#if defined(CONFIG_FPU_SHARING) || defined(CONFIG_ARM64_VCPU)
+#ifdef CONFIG_FPU_SHARING
 GEN_OFFSET_SYM(z_arm64_fp_context, fpsr);
 GEN_OFFSET_SYM(z_arm64_fp_context, fpcr);
 GEN_OFFSET_SYM(z_arm64_fp_context, neon);
-GEN_ABSOLUTE_SYM(__z_arm64_fp_context_SIZEOF,
-	sizeof(struct z_arm64_fp_context));
 #ifdef CONFIG_ARM64_SVE
 GEN_ABSOLUTE_SYM(__z_arm64_fp_context_sve_z_regs_OFFSET,
 	offsetof(struct z_arm64_fp_context, sve.z_regs));
@@ -106,7 +97,7 @@ GEN_ABSOLUTE_SYM(__z_arm64_fp_context_sve_p_regs_OFFSET,
 GEN_ABSOLUTE_SYM(__z_arm64_fp_context_sve_ffr_OFFSET,
 	offsetof(struct z_arm64_fp_context, sve.ffr));
 #endif /* CONFIG_ARM64_SVE */
-#endif /* CONFIG_FPU_SHARING || CONFIG_ARM64_VCPU */
+#endif /* CONFIG_FPU_SHARING */
 
 GEN_ABS_SYM_END
 

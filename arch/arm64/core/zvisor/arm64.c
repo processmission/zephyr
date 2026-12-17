@@ -1255,12 +1255,6 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 	    !zvisor_arm64_vm_arch(vcpu->vm)->stage2.finished) {
 		return -EINVAL;
 	}
-	/*
-	 * Exceptions nested deeper than the bounded per-CPU FP/SIMD slots
-	 * cannot preserve the interrupted state.
-	 */
-	__ASSERT(arch_curr_cpu()->arch.nested_fp_overflow == 0U,
-		 "nested exception FP/SIMD slots exhausted");
 	vm = vcpu->vm;
 	vm_arch = zvisor_arm64_vm_arch(vm);
 	arch = zvisor_arm64_vcpu_arch(vcpu);

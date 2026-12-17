@@ -18,7 +18,7 @@ config ARM64_VCPU_SUPPORTED
 	depends on ARM64_KERNEL_EL2 && ARM64_PAGE_SIZE_4KB && GIC_V3
 	depends on MULTITHREADING
 	depends on !USERSPACE
-	depends on !FPU
+	depends on FPU_SHARING
 	depends on !ARM64_SVE
 	depends on !ARM_PAC
 	depends on !ARM_BTI
@@ -37,26 +37,8 @@ config ARM64_VCPU
 	  assigned physical CPU. AArch32 vCPUs and nested virtualization are
 	  not supported.
 
-	  The Host preserves FP/SIMD state eagerly across exceptions and
-	  thread switches instead of using lazy FPU sharing, which excludes the
-	  Zephyr FPU and SVE API, userspace, pointer authentication, and branch
-	  target identification.
-
-if ARM64_VCPU
-
-config ARM64_VCPU_NESTED_FP_SLOTS
-	int "Nested FP/SIMD save slots"
-	default 4
-	range 1 8
-	help
-	  Number of nested Host exceptions whose interrupted FP/SIMD state is
-	  preserved. The outermost exception uses the current thread context
-	  and each deeper exception consumes one slot. Exceeding this bound
-	  immediately triggers a fatal CPU exception instead of leaving the
-	  interrupted FP/SIMD registers untouched; CONFIG_ASSERT is not
-	  required.
-
-endif # ARM64_VCPU
+	  The Host uses lazy FPU sharing across exceptions and thread switches.
+	  The Guest loads its FP/SIMD context on first use after each entry.
 
 config ARM64_VTIMER
 	bool "Virtual ARM architectural timer state" if !ZVISOR_ARM64
