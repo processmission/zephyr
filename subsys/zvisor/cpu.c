@@ -8,12 +8,6 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
-#ifdef CONFIG_SHELL_BACKEND_DUMMY
-#include <zephyr/shell/shell_dummy.h>
-#endif
-#ifdef CONFIG_SHELL_BACKEND_SERIAL
-#include <zephyr/shell/shell_uart.h>
-#endif
 #include <zephyr/sys/iterable_sections.h>
 #include <zephyr/sys/math_extras.h>
 #include <zephyr/zvisor/zvisor.h>
@@ -30,22 +24,25 @@ BUILD_ASSERT(CONFIG_TIMESLICE_SIZE == 0 ||
 	     "Exclude vCPU threads from global time slicing");
 #endif
 
+#define ZVISOR_MAX_BOOT_THREADS 16U
+
 static struct k_thread handoff;
 static K_KERNEL_STACK_DEFINE(handoff_stack, CONFIG_MAIN_STACK_SIZE);
 
-struct boot_service {
+struct boot_thread {
 	k_tid_t thread;
 	uint32_t original_mask;
 };
 
 struct host_check {
-	struct boot_service *services;
+	struct boot_thread *threads;
+	size_t capacity;
 	size_t count;
 	uint32_t guests;
+	uint32_t hosts;
 	bool conflict;
 };
 
-/* Only the boot thread and static services owned during startup may be moved. */
 static int pin_boot_thread(k_tid_t thread, unsigned int cpu)
 {
 	int ret;
@@ -56,23 +53,80 @@ static int pin_boot_thread(k_tid_t thread, unsigned int cpu)
 	return ret;
 }
 
-/* Never retain a thread from the monitor list after the callback returns. */
+static void restore_thread_mask(k_tid_t thread, uint32_t original_mask)
+{
+	if (original_mask == 0U) {
+		return;
+	}
+
+	if (IS_ENABLED(CONFIG_SCHED_CPU_MASK_PIN_ONLY)) {
+		(void)pin_boot_thread(thread, u32_count_trailing_zeros(original_mask));
+		return;
+	}
+
+	k_thread_suspend(thread);
+	if (k_thread_cpu_mask_clear(thread) == 0) {
+		for (unsigned int cpu = 0U; cpu < CONFIG_MP_MAX_NUM_CPUS; cpu++) {
+			if ((original_mask & BIT(cpu)) != 0U) {
+				(void)k_thread_cpu_mask_enable(thread, (int)cpu);
+			}
+		}
+	}
+	k_thread_resume(thread);
+}
+
 static void check_thread(const struct k_thread *thread, void *arg)
 {
 	struct host_check *check = arg;
+	uint32_t mask = 0U;
 
-	if (thread == k_current_get() || thread->base.is_idle ||
-	    (thread->base.cpu_mask & check->guests) == 0U) {
+	if ((thread == k_current_get()) || k_thread_is_idle(thread)) {
 		return;
 	}
-	for (size_t i = 0U; i < check->count; i++) {
-		if (thread == check->services[i].thread &&
-		    (thread->base.thread_state & _THREAD_SUSPENDED) == 0U) {
-			check->services[i].original_mask = thread->base.cpu_mask;
+
+	if (k_thread_cpu_mask_get(thread, &mask) != 0) {
+		check->conflict = true;
+		return;
+	}
+
+	if ((mask & check->guests) == 0U) {
+		return;
+	}
+
+	if (check->hosts == 0U) {
+		if ((thread == k_work_queue_thread_get(&k_sys_work_q)) &&
+		    !k_thread_is_suspended(thread)) {
+			return;
+		}
+		check->conflict = true;
+		return;
+	}
+
+	if (k_thread_is_suspended(thread) || k_thread_is_sleeping(thread)) {
+		check->conflict = true;
+		return;
+	}
+
+	if (IS_ENABLED(CONFIG_SCHED_CPU_MASK_PIN_ONLY)) {
+		if (mask != BIT(0)) {
+			check->conflict = true;
+			return;
+		}
+	} else {
+		if ((mask & check->hosts) == 0U) {
+			check->conflict = true;
 			return;
 		}
 	}
-	check->conflict = true;
+
+	if (check->count >= check->capacity) {
+		check->conflict = true;
+		return;
+	}
+
+	check->threads[check->count].thread = (k_tid_t)thread;
+	check->threads[check->count].original_mask = mask;
+	check->count++;
 }
 
 static void move_boot_thread(void *boot, void *result, void *unused)
@@ -113,24 +167,18 @@ static int move_main(unsigned int cpu)
 
 static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cpu)
 {
-	struct boot_service services[] = {
-		{.thread = k_work_queue_thread_get(&k_sys_work_q)},
-#ifdef CONFIG_SHELL_BACKEND_SERIAL
-		{.thread = shell_backend_uart_get_ptr()->thread},
-#endif
-#ifdef CONFIG_SHELL_BACKEND_DUMMY
-		{.thread = shell_backend_dummy_get_ptr()->thread},
-#endif
-	};
+	struct boot_thread threads[ZVISOR_MAX_BOOT_THREADS];
 	struct host_check check = {
-		.services = services,
-		.count = ARRAY_SIZE(services),
+		.threads = threads,
+		.capacity = ARRAY_SIZE(threads),
 		.guests = guests,
+		.hosts = hosts,
 	};
+	uint32_t main_mask = 0U;
 	size_t moved = 0U;
 	int ret;
 
-	if (hosts == 0U &&
+	if ((hosts == 0U) &&
 	    (IS_ENABLED(CONFIG_SHELL) || IS_ENABLED(CONFIG_LOG_PROCESS_THREAD))) {
 		LOG_ERR("Host shell and deferred logging require a Host CPU");
 		return -ENOTSUP;
@@ -141,15 +189,21 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 		return -EINVAL;
 	}
 #endif
-	k_thread_foreach(check_thread, &check);
+	k_thread_foreach_unlocked(check_thread, &check);
 	if (check.conflict) {
 		LOG_ERR("Bind Host threads outside the Guest CPU mask %#x", guests);
 		return -EBUSY;
 	}
 
 	if (hosts == 0U) {
+		uint32_t workq_mask = 0U;
+
+		ret = k_thread_cpu_mask_get(k_work_queue_thread_get(&k_sys_work_q), &workq_mask);
+		if (ret != 0) {
+			return ret;
+		}
 		/* Even an empty queue needs its worker to acknowledge the drain. */
-		if ((k_work_queue_thread_get(&k_sys_work_q)->base.cpu_mask & guests) == 0U) {
+		if ((workq_mask & guests) == 0U) {
 			LOG_ERR("System workqueue requires an online CPU for handoff");
 			return -ENODEV;
 		}
@@ -163,16 +217,17 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 		return 0;
 	}
 
-	for (; moved < ARRAY_SIZE(services); moved++) {
-		if (services[moved].original_mask == 0U) {
-			continue;
-		}
-		ret = pin_boot_thread(services[moved].thread, cpu);
+	for (; moved < check.count; moved++) {
+		ret = pin_boot_thread(threads[moved].thread, cpu);
 		if (ret != 0) {
 			goto rollback;
 		}
 	}
-	if ((guests & BIT(0)) == 0U) {
+	ret = k_thread_cpu_mask_get(k_current_get(), &main_mask);
+	if (ret != 0) {
+		goto rollback;
+	}
+	if ((main_mask & guests) == 0U) {
 		return 0;
 	}
 	ret = move_main(cpu);
@@ -182,12 +237,9 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 
 rollback:
 	while (moved > 0U) {
-		const struct boot_service *service = &services[--moved];
+		const struct boot_thread *entry = &threads[--moved];
 
-		if (service->original_mask != 0U) {
-			(void)pin_boot_thread(service->thread,
-					      u32_count_trailing_zeros(service->original_mask));
-		}
+		restore_thread_mask(entry->thread, entry->original_mask);
 	}
 	return ret;
 }
@@ -240,5 +292,13 @@ void zvisor_cpu_release(uint32_t hosts)
 		k_thread_start(&handoff);
 	} else {
 		zvisor_vcpu_threads_boot_complete();
+	}
+}
+
+void zvisor_cpu_abort(uint32_t hosts)
+{
+	if (hosts == 0U) {
+		k_thread_abort(&handoff);
+		(void)k_work_queue_unplug(&k_sys_work_q);
 	}
 }

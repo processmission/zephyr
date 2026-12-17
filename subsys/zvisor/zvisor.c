@@ -222,7 +222,14 @@ static int zvisor_init(void)
 finish:
 	(void)atomic_set(&zvisor_boot.state, ZVISOR_BOOT_DONE);
 	if (zvisor_boot.vms_err == 0) {
-		zvisor_cpu_release(zvisor_boot.host_mask);
+		if (ret == 0) {
+			zvisor_cpu_release(zvisor_boot.host_mask);
+		} else {
+			zvisor_cpu_abort(zvisor_boot.host_mask);
+			if (zvisor_boot.host_mask != 0U) {
+				zvisor_cpu_release(zvisor_boot.host_mask);
+			}
+		}
 	}
 
 	if (ret != 0) {
