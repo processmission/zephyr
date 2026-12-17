@@ -21,9 +21,14 @@
 
 LOG_MODULE_REGISTER(zvisor, CONFIG_ZVISOR_LOG_LEVEL);
 
+enum zvisor_boot_state {
+	ZVISOR_BOOT_UNINIT = 0,
+	ZVISOR_BOOT_IN_PROGRESS = 1,
+	ZVISOR_BOOT_DONE = 2,
+};
+
 static struct {
-	atomic_t done;
-	atomic_ptr_t thread;
+	atomic_t state;
 	uint32_t host_mask;
 	int vms_err;
 	int start_err;
@@ -31,7 +36,8 @@ static struct {
 
 static int vms_status(void)
 {
-	return (atomic_get(&zvisor_boot.done) != 0) ? zvisor_boot.vms_err : -EINPROGRESS;
+	return (atomic_get(&zvisor_boot.state) == ZVISOR_BOOT_DONE) ?
+		zvisor_boot.vms_err : -EINPROGRESS;
 }
 
 uint32_t zvisor_host_cpu_mask_get(void)
@@ -39,26 +45,14 @@ uint32_t zvisor_host_cpu_mask_get(void)
 	return vms_status() == 0 ? zvisor_boot.host_mask : 0U;
 }
 
-bool zvisor_vms_accessible(void)
+bool zvisor_vms_ready(void)
 {
-	k_tid_t current;
-
-	if (atomic_get(&zvisor_boot.done) != 0) {
-		return zvisor_boot.vms_err == 0;
-	}
-
-	/* An ISR preempting the boot thread must not inherit its access. */
-	if (k_is_in_isr()) {
-		return false;
-	}
-
-	current = k_current_get();
-	return (current != NULL) && (atomic_ptr_get(&zvisor_boot.thread) == current);
+	return vms_status() == 0;
 }
 
 int zvisor_boot_status_get(void)
 {
-	if (atomic_get(&zvisor_boot.done) == 0) {
+	if (atomic_get(&zvisor_boot.state) != ZVISOR_BOOT_DONE) {
 		return -EINPROGRESS;
 	}
 
@@ -162,9 +156,9 @@ static int vms_auto_start(void)
 		int cleanup;
 		int ret;
 
-		ret = zvisor_vm_create(vm);
+		ret = zvisor_vm_create_internal(vm);
 		if (ret == 0) {
-			ret = zvisor_vm_start(vm);
+			ret = zvisor_vm_start_internal(vm);
 		}
 		if (ret == 0) {
 			started++;
@@ -177,7 +171,7 @@ static int vms_auto_start(void)
 			first_err = ret;
 		}
 
-		cleanup = zvisor_vm_destroy(vm);
+		cleanup = zvisor_vm_destroy_internal(vm);
 		if (cleanup != 0) {
 			LOG_ERR("vm%" PRIu32 ": cleanup failed (%d)",
 				vm->config->id, cleanup);
@@ -197,7 +191,13 @@ static int zvisor_init(void)
 {
 	int ret;
 
-	(void)atomic_ptr_set(&zvisor_boot.thread, k_current_get());
+	if (!atomic_cas(&zvisor_boot.state, ZVISOR_BOOT_UNINIT,
+			ZVISOR_BOOT_IN_PROGRESS)) {
+		if (atomic_get(&zvisor_boot.state) == ZVISOR_BOOT_DONE) {
+			return zvisor_boot_status_get();
+		}
+		return -EINPROGRESS;
+	}
 
 	LOG_DBG("Initializing %s backend", zvisor_arch_name_get());
 	ret = zvisor_arch_init();
@@ -205,13 +205,13 @@ static int zvisor_init(void)
 		LOG_ERR("%s initialization failed (%d)",
 			zvisor_arch_name_get(), ret);
 		zvisor_boot.vms_err = ret;
-		goto publish;
+		goto finish;
 	}
 
 	ret = vms_load();
 	if (ret != 0) {
 		zvisor_boot.vms_err = ret;
-		goto publish;
+		goto finish;
 	}
 
 	if (IS_ENABLED(CONFIG_ZVISOR_AUTO_START)) {
@@ -219,9 +219,8 @@ static int zvisor_init(void)
 		zvisor_boot.start_err = ret;
 	}
 
-publish:
-	(void)atomic_set(&zvisor_boot.done, 1);
-	(void)atomic_ptr_clear(&zvisor_boot.thread);
+finish:
+	(void)atomic_set(&zvisor_boot.state, ZVISOR_BOOT_DONE);
 	if (zvisor_boot.vms_err == 0) {
 		zvisor_cpu_release(zvisor_boot.host_mask);
 	}

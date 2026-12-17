@@ -96,7 +96,7 @@ typedef void (*zvisor_vm_foreach_cb_t)(const struct zvisor_vm *vm,
  * @brief Return the result of ZVisor system initialization.
  *
  * Bring all assigned CPUs online before ZVisor initializes. An unavailable
- * CPU prevents publication of the entire VM set.
+ * CPU prevents initialization of the entire VM set.
  *
  * @retval 0 System initialization and any enabled automatic VM startup succeeded.
  * @retval -EINPROGRESS System initialization has not completed yet.
@@ -110,17 +110,17 @@ int zvisor_boot_status_get(void);
  * Each set bit identifies an online CPU outside the static Guest assignments.
  * Bind new Host threads to one of these CPUs before starting them.
  *
- * @return The CPU mask, or zero before the VM set is published or when
+ * @return The CPU mask, or zero before the VM set is initialized or when
  *         all CPUs are assigned to Guests.
  */
 uint32_t zvisor_host_cpu_mask_get(void);
 
 /**
- * @brief Look up a published VM by its numeric identifier.
+ * @brief Look up an initialized VM by its numeric identifier.
  *
  * @param id VM identifier from devicetree ``reg``.
  *
- * @return VM handle, or NULL if not found or ZVisor has not published the VM set.
+ * @return VM handle, or NULL if not found or ZVisor has not initialized the VM set.
  */
 const struct zvisor_vm *zvisor_vm_get_by_id(uint32_t id);
 
@@ -136,9 +136,27 @@ const struct zvisor_vm *zvisor_vm_get_by_id(uint32_t id);
  * @retval 0 The callback completed for every accepted VM.
  * @retval -EINVAL @p cb is NULL.
  * @retval -EINPROGRESS ZVisor system initialization has not completed yet.
- * @retval <0 Negative errno that kept ZVisor from publishing the VM set.
+ * @retval <0 Negative errno that kept ZVisor from initializing the VM set.
  */
 int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data);
+
+/**
+ * @brief Check whether a VM handle has been initialized by ZVisor.
+ *
+ * Returns true once ZVisor system initialization has completed successfully
+ * and @p vm is a valid static VM handle in any public lifecycle state
+ * (@ref ZVISOR_VM_DEFINED, @ref ZVISOR_VM_READY, @ref ZVISOR_VM_RUNNING,
+ * @ref ZVISOR_VM_STOPPED, or @ref ZVISOR_VM_FAULTED).
+ *
+ * This function is thread-safe, ISR-safe, and non-blocking.
+ *
+ * @param vm VM handle to query.
+ *
+ * @retval true ZVisor has initialized @p vm.
+ * @retval false System initialization has not completed, initialization failed
+ *         and rolled back, or @p vm is NULL or unregistered.
+ */
+bool zvisor_vm_is_initialized(const struct zvisor_vm *vm);
 
 /**
  * @brief Read a VM's identity and lifecycle status atomically.
@@ -148,7 +166,7 @@ int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data);
  *
  * @retval 0 @p status was populated.
  * @retval -EINVAL @p vm or @p status is NULL.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  */
 int zvisor_vm_status_get(const struct zvisor_vm *vm,
 			 struct zvisor_vm_status *status);
@@ -169,7 +187,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
  *
  * @retval 0 Runtime resources are allocated and the VM is @ref ZVISOR_VM_READY.
  * @retval -EINVAL Invalid VM or vCPU configuration.
- * @retval -ENODEV @p vm is not published or a virtual device is unavailable.
+ * @retval -ENODEV @p vm is not initialized or a virtual device is unavailable.
  * @retval -EALREADY The VM is not in @ref ZVISOR_VM_DEFINED.
  * @retval -EACCES The payload cannot be loaded into private RAM.
  * @retval -ENOSPC Stage-2 table or virtual interrupt capacity is exhausted.
@@ -193,7 +211,7 @@ int zvisor_vm_create(const struct zvisor_vm *vm);
  *
  * @retval 0 The VM is @ref ZVISOR_VM_RUNNING.
  * @retval -EINVAL Invalid VM or vCPU assignment.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  * @retval -EACCES The VM is @ref ZVISOR_VM_DEFINED or payload loading failed.
  * @retval -EALREADY The VM is already @ref ZVISOR_VM_RUNNING.
  * @retval -EBUSY A vCPU is not offline or is still stopping.
@@ -215,7 +233,7 @@ int zvisor_vm_start(const struct zvisor_vm *vm);
  *
  * @retval 0 Guest execution and admitted operations have stopped.
  * @retval -EINVAL Invalid VM configuration or Stage-2 state.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  * @retval -EIO The VM is @ref ZVISOR_VM_FAULTED; use zvisor_vm_reset() or zvisor_vm_destroy().
  * @retval -ETIMEDOUT Quiescence did not complete before the deadline.
  */
@@ -233,7 +251,7 @@ int zvisor_vm_stop(const struct zvisor_vm *vm);
  *
  * @retval 0 The VM is @ref ZVISOR_VM_READY.
  * @retval -EINVAL Invalid VM configuration or Stage-2 state.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  * @retval -EACCES The VM is @ref ZVISOR_VM_DEFINED or payload loading failed.
  * @retval -EBUSY A virtual CPU or interrupt controller interface is still resident.
  * @retval -ERANGE A Guest or Host address cannot be represented.
@@ -254,7 +272,7 @@ int zvisor_vm_reset(const struct zvisor_vm *vm);
  *
  * @retval 0 Runtime resources are released and the VM is @ref ZVISOR_VM_DEFINED.
  * @retval -EINVAL Invalid VM configuration.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  * @retval -EALREADY The VM is not in a live or defined state.
  * @retval -ETIMEDOUT Quiescence or timer cleanup did not complete.
  */
@@ -279,7 +297,7 @@ int zvisor_vm_destroy(const struct zvisor_vm *vm);
  *
  * @retval 0 The VM has a latched fault or is in @ref ZVISOR_VM_FAULTED.
  * @retval -EINVAL @p vm is NULL or blocking wait was called from ISR context.
- * @retval -ENODEV @p vm is not published.
+ * @retval -ENODEV @p vm is not initialized.
  * @retval -EAGAIN @p timeout is ``K_NO_WAIT`` and no fault is pending.
  * @retval -ETIMEDOUT @p timeout expired without a fault.
  */
