@@ -26,14 +26,29 @@ extern "C" {
 #define GICV3_VIRT_GICR_SGI_BASE      0x00010000U
 #define GICV3_VIRT_SPI_BASE           32U
 #define GICV3_VIRT_IRQ_COUNT          64U
-#define GICV3_VIRT_MAX_INTID          1024U
-#define GICV3_VIRT_MAX_ASSIGNED_INTID 1020U
+#define GICV3_VIRT_SPECIAL_INTID_BASE 1020U
+#if defined(CONFIG_GIC_V3_VIRT_MAX_INTID)
+#define GICV3_VIRT_MAX_INTID          ((uint32_t)CONFIG_GIC_V3_VIRT_MAX_INTID)
+#else
+#define GICV3_VIRT_MAX_INTID          256U
+#endif
+#define GICV3_VIRT_MAX_ASSIGNED_INTID \
+	((GICV3_VIRT_MAX_INTID > GICV3_VIRT_SPECIAL_INTID_BASE) ? \
+	 GICV3_VIRT_SPECIAL_INTID_BASE : GICV3_VIRT_MAX_INTID)
 #define GICV3_VIRT_VIRTUAL_SPI_MAX    64U
 #define GICV3_VIRT_MAX_OWNED_SPIS     64U
 #define GICV3_VIRT_MAX_VCPUS          64U
+#define GICV3_VIRT_MAX_SPI_WORDS      \
+	((GICV3_VIRT_MAX_INTID - GICV3_VIRT_SPI_BASE) / 32U)
 
-/* The concrete layout remains private to the driver. */
-#define GICV3_VIRT_STATE_STORAGE_WORDS      2560U
+/*
+ * The concrete layout remains private to the driver; storage scales with
+ * GICV3_VIRT_MAX_INTID and is verified by BUILD_ASSERT in intc_gicv3_virt.c.
+ */
+#define GICV3_VIRT_STATE_STORAGE_WORDS \
+	((((4U + (28U * GICV3_VIRT_MAX_SPI_WORDS)) + 7U) / 8U) + \
+	 ((15U * GICV3_VIRT_MAX_INTID) / 8U) + \
+	 GICV3_VIRT_MAX_VCPUS + (4U * GICV3_VIRT_MAX_OWNED_SPIS) + 12U)
 #define GICV3_VIRT_CPU_STORAGE_WORDS        128U
 #define GICV3_VIRT_CPUIF_HOST_STORAGE_WORDS 32U
 

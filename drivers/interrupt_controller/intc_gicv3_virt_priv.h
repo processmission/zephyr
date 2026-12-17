@@ -11,15 +11,19 @@
 #include <stdint.h>
 
 #include <zephyr/arch/arm64/cpu.h>
+#include <zephyr/drivers/interrupt_controller/gic.h>
+#include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
 #include <zephyr/kernel.h>
 #include <zephyr/spinlock.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/toolchain.h>
-#include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
+
+#include "intc_gic_common_priv.h"
+#include "intc_gicv3_priv.h"
 
 #define GICV3_VIRT_PPI_COUNT          32U
 #define GICV3_VIRT_DEFAULT_PRIORITY   0xa0U
-#define GICV3_VIRT_IDLE_PRIORITY      0xffU
+#define GICV3_VIRT_IDLE_PRIORITY      ((uint8_t)GIC_IDLE_PRIO)
 #define GICV3_VIRT_MAX_LRS            16U
 #define GICV3_VIRT_MAX_APRS           4U
 
@@ -40,44 +44,20 @@
 #define GICV3_VIRT_PIDR0_DIST         0x92U
 #define GICV3_VIRT_PIDR0_REDIST       0x93U
 /* GICD_CTLR.ARE in the Non-secure single-security-state view. */
-#define GICV3_VIRT_DISTRIBUTOR_NS     (1U << 4U)
-#define GICV3_VIRT_DISTRIBUTOR_ENABLE (1U << 1U)
-#define GICV3_VIRT_REDIST_TYPER_LAST  BIT64(4)
-#define GICV3_VIRT_REDIST_TYPER_AFFINITY_SHIFT 32U
-#define GICV3_VIRT_ICC_SRE_DEFAULT \
+#define GICV3_VIRT_DISTRIBUTOR_NS     ((uint32_t)BIT(GICD_CTRL_ARE_S))
+#define GICV3_VIRT_DISTRIBUTOR_ENABLE ((uint32_t)BIT(GICD_CTLR_ENABLE_G1NS))
+#define GICV3_VIRT_REDIST_TYPER_LAST  BIT64(GICR_TYPER_LAST_SHIFT)
+#define GICV3_VIRT_REDIST_TYPER_AFFINITY_SHIFT \
+	((uint32_t)GICR_TYPER_AFFINITY_VALUE_SHIFT)
+#define GICV3_VIRT_WAKER_SLEEP_MASK   \
+	((uint32_t)(BIT(GICR_WAKER_PS) | BIT(GICR_WAKER_CA)))
+#define GICV3_VIRT_ICC_SRE_DEFAULT    \
 	(ICC_SRE_ELx_SRE_BIT | ICC_SRE_ELx_DIB_BIT | ICC_SRE_ELx_DFB_BIT)
-
-#define GICV3_VIRT_GICD_CTLR          0x0000U
-#define GICV3_VIRT_GICD_TYPER         0x0004U
-#define GICV3_VIRT_GICD_IIDR          0x0008U
-#define GICV3_VIRT_GICD_TYPER2        0x000cU
-#define GICV3_VIRT_GICD_STATUSR       0x0010U
-#define GICV3_VIRT_GICD_IGROUPR       0x0080U
-#define GICV3_VIRT_GICD_ISENABLER     0x0100U
-#define GICV3_VIRT_GICD_ICENABLER     0x0180U
-#define GICV3_VIRT_GICD_ISPENDR       0x0200U
-#define GICV3_VIRT_GICD_ICPENDR       0x0280U
-#define GICV3_VIRT_GICD_ISACTIVER     0x0300U
-#define GICV3_VIRT_GICD_ICACTIVER     0x0380U
-#define GICV3_VIRT_GICD_IPRIORITYR    0x0400U
-#define GICV3_VIRT_GICD_ICFGR         0x0c00U
-#define GICV3_VIRT_GICD_IGROUPMODR    0x0d00U
-
-#define GICV3_VIRT_GICR_CTLR          0x0000U
-#define GICV3_VIRT_GICR_IIDR          0x0004U
-#define GICV3_VIRT_GICR_TYPER         0x0008U
-#define GICV3_VIRT_GICR_STATUSR       0x0010U
-#define GICV3_VIRT_GICR_WAKER         0x0014U
-#define GICV3_VIRT_GICR_PWRR          0x0024U
-#define GICV3_VIRT_GICR_PROPBASER     0x0070U
-#define GICV3_VIRT_GICR_PENDBASER     0x0078U
 
 #define GICV3_VIRT_MAX_SPI_COUNT \
 	(GICV3_VIRT_MAX_INTID - GICV3_VIRT_SPI_BASE)
 #define GICV3_VIRT_MAX_ASSIGNED_SPI_COUNT \
 	(GICV3_VIRT_MAX_ASSIGNED_INTID - GICV3_VIRT_SPI_BASE)
-#define GICV3_VIRT_MAX_SPI_WORDS \
-	((GICV3_VIRT_MAX_SPI_COUNT + 31U) / 32U)
 /* Word 0 holds the private bank (SGIs/PPIs); words 1..N hold SPIs. */
 #define GICV3_VIRT_IRQ_WORDS \
 	((size_t)GICV3_VIRT_MAX_SPI_WORDS + 1U)
@@ -247,7 +227,7 @@ static inline bool gicv3_spi_accessible(const struct gicv3_state *gic, uint32_t 
 static inline bool gicv3_spi_is_edge(const struct gicv3_state *gic, uint32_t intid)
 {
 	return gicv3_intid_is_spi(intid) &&
-	       (((uint32_t)gic->spi_config[intid] & 0x2U) != 0U);
+	       (((uint32_t)gic->spi_config[intid] & (uint32_t)GICD_ICFGR_TYPE) != 0U);
 }
 
 static inline uint32_t gicv3_lr_vintid(uint64_t lr)
@@ -282,9 +262,9 @@ static inline uint32_t gicv3_deliverable_icfgr_mask(const struct gicv3_state *gi
 	uint32_t deliverable = (uint32_t)shifted & 0xffffU;
 	uint32_t mask = 0U;
 
-	for (uint32_t bit = 0U; bit < 16U; bit++) {
+	for (uint32_t bit = 0U; bit < (uint32_t)GIC_NUM_CFG_PER_REG; bit++) {
 		if ((deliverable & gicv3_bit32(bit)) != 0U) {
-			mask |= 0x3U << (bit * 2U);
+			mask |= (uint32_t)GICD_ICFGR_MASK << (bit * 2U);
 		}
 	}
 	return mask;
@@ -360,11 +340,14 @@ void gicv3_spi_physical_disable_all_locked(struct gicv3_state *gic);
 void gicv3_spi_physical_deactivate_locked(struct gicv3_state *gic,
 					  uint32_t intid);
 void gicv3_spi_physical_configure_locked(struct gicv3_state *gic, uint32_t intid);
-void gicv3_spi_physical_write_bits_locked(const struct gicv3_state *gic,
-					  size_t word, uint32_t offset,
-					  uint32_t mask);
-uint32_t gicv3_spi_physical_read_bits_locked(const struct gicv3_state *gic,
-					     size_t word, uint32_t offset);
+void gicv3_spi_physical_set_pending_word_locked(const struct gicv3_state *gic,
+						size_t word, uint32_t mask);
+void gicv3_spi_physical_clear_pending_word_locked(const struct gicv3_state *gic,
+						  size_t word, uint32_t mask);
+void gicv3_spi_physical_set_active_word_locked(const struct gicv3_state *gic,
+					       size_t word, uint32_t mask);
+uint32_t gicv3_spi_physical_pending_word_locked(const struct gicv3_state *gic,
+						size_t word);
 #if defined(CONFIG_GIC_V3_VIRT_TEST_HOOKS)
 /**
  * @brief Observe a physical distributor write.

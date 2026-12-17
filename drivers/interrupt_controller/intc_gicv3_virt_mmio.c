@@ -3,16 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <zephyr/drivers/interrupt_controller/gic.h>
 #include <zephyr/sys/barrier.h>
-#include <zephyr/sys/sys_io.h>
 
-#include "intc_gic_common_priv.h"
 #include "intc_gicv3_virt_priv.h"
 
-#define GICD_SPI_ROUTE 0x6100U
+#define GICD_SPI_ROUTE \
+	((uint32_t)GIC_DIST_IROUTER + (GICV3_VIRT_SPI_BASE * (uint32_t)sizeof(uint64_t)))
 #define GICD_LPI_BASE  0x0020U
-#define GICD_LPI_END   0x0080U
+#define GICD_LPI_END   ((uint32_t)GIC_DIST_IGROUPR)
 
 static uint32_t spi_accessible_mask(const struct gicv3_state *gic, size_t word)
 {
@@ -47,32 +45,32 @@ static bool gicd_private_bank_reg(uint32_t offset, size_t size)
 	if (size != sizeof(uint32_t)) {
 		return false;
 	}
-	return (offset == GICV3_VIRT_GICD_IGROUPR) ||
-	       (offset == GICV3_VIRT_GICD_ISENABLER) ||
-	       (offset == GICV3_VIRT_GICD_ICENABLER) ||
-	       (offset == GICV3_VIRT_GICD_ISPENDR) ||
-	       (offset == GICV3_VIRT_GICD_ICPENDR) ||
-	       (offset == GICV3_VIRT_GICD_ISACTIVER) ||
-	       (offset == GICV3_VIRT_GICD_ICACTIVER) ||
-	       (offset == GICV3_VIRT_GICD_ICFGR) ||
-	       (offset == (GICV3_VIRT_GICD_ICFGR + (uint32_t)sizeof(uint32_t))) ||
-	       (offset == GICV3_VIRT_GICD_IGROUPMODR);
+	return (offset == (uint32_t)GIC_DIST_IGROUPR) ||
+	       (offset == (uint32_t)GIC_DIST_ISENABLER) ||
+	       (offset == (uint32_t)GIC_DIST_ICENABLER) ||
+	       (offset == (uint32_t)GIC_DIST_ISPENDR) ||
+	       (offset == (uint32_t)GIC_DIST_ICPENDR) ||
+	       (offset == (uint32_t)GIC_DIST_ISACTIVER) ||
+	       (offset == (uint32_t)GIC_DIST_ICACTIVER) ||
+	       (offset == (uint32_t)GIC_DIST_ICFGR) ||
+	       (offset == ((uint32_t)GIC_DIST_ICFGR + (uint32_t)sizeof(uint32_t))) ||
+	       (offset == (uint32_t)GIC_DIST_IGROUPMODR);
 }
 
 static bool gicd_spi_config_word(uint32_t offset, size_t size, size_t *word)
 {
 	uint32_t relative;
 
-	if ((size != sizeof(uint32_t)) || (offset < GICV3_VIRT_GICD_ICFGR)) {
+	if ((size != sizeof(uint32_t)) || (offset < (uint32_t)GIC_DIST_ICFGR)) {
 		return false;
 	}
-	relative = offset - GICV3_VIRT_GICD_ICFGR;
+	relative = offset - (uint32_t)GIC_DIST_ICFGR;
 	if ((relative % (uint32_t)sizeof(uint32_t)) != 0U) {
 		return false;
 	}
 	*word = (size_t)relative / sizeof(uint32_t);
 	return (*word >= (size_t)2U) &&
-	       (*word < ((size_t)GICV3_VIRT_MAX_INTID / (size_t)16U));
+	       (*word < ((size_t)GICV3_VIRT_MAX_INTID / (size_t)GIC_NUM_CFG_PER_REG));
 }
 
 static bool gicd_route_access(uint32_t offset, size_t size,
@@ -129,18 +127,18 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 
 	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
-	if ((offset == GICV3_VIRT_GICD_CTLR) &&
+	if ((offset == GIC_DIST_CTLR) &&
 	    (size == sizeof(uint32_t))) {
 		*value = (uint64_t)state->gicd_ctlr |
 			 (uint64_t)GICV3_VIRT_DISTRIBUTOR_NS;
-	} else if ((offset == GICV3_VIRT_GICD_TYPER) &&
+	} else if ((offset == GIC_DIST_TYPER) &&
 		   (size == sizeof(uint32_t))) {
 		*value = GICV3_VIRT_TYPER;
-	} else if ((offset == GICV3_VIRT_GICD_IIDR) &&
+	} else if ((offset == GIC_DIST_IIDR) &&
 		   (size == sizeof(uint32_t))) {
 		*value = GICV3_VIRT_IIDR;
-	} else if (((offset == GICV3_VIRT_GICD_TYPER2) ||
-		    (offset == GICV3_VIRT_GICD_STATUSR)) &&
+	} else if (((offset == GIC_DIST_TYPER2) ||
+		    (offset == GIC_DIST_STATUSR)) &&
 		   (size == sizeof(uint32_t))) {
 		*value = 0ULL;
 	} else if ((offset >= GICD_LPI_BASE) && (offset < GICD_LPI_END) &&
@@ -150,23 +148,23 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 	} else if (gicd_private_bank_reg(offset, size)) {
 		/* With ARE_NS enabled, distributor bank 0 (SGIs/PPIs) is RAZ/WI. */
 		*value = 0ULL;
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_IGROUPR, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_IGROUPR, size, &index)) {
 		*value = spi_accessible_mask(state, index);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_IGROUPMODR, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_IGROUPMODR, size, &index)) {
 		*value = 0ULL;
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISENABLER, size, &index) ||
-		   gicd_spi_word(offset, GICV3_VIRT_GICD_ICENABLER, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISENABLER, size, &index) ||
+		   gicd_spi_word(offset, (uint32_t)GIC_DIST_ICENABLER, size, &index)) {
 		*value = state->spi_enable[index] & spi_accessible_mask(state, index);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISPENDR, size, &index) ||
-		   gicd_spi_word(offset, GICV3_VIRT_GICD_ICPENDR, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISPENDR, size, &index) ||
+		   gicd_spi_word(offset, (uint32_t)GIC_DIST_ICPENDR, size, &index)) {
 		/* Loaded pending interrupts are only visible after a save. */
 		if (gicv3_any_resident(state)) {
 			handled = false;
 			goto out;
 		}
 		*value = pending_spi_word(state, index);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISACTIVER, size, &index) ||
-		   gicd_spi_word(offset, GICV3_VIRT_GICD_ICACTIVER, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISACTIVER, size, &index) ||
+		   gicd_spi_word(offset, (uint32_t)GIC_DIST_ICACTIVER, size, &index)) {
 		if (gicv3_any_resident(state)) {
 			handled = false;
 			goto out;
@@ -177,7 +175,7 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 				       offset, size, value)) {
 		/* Unowned fields read as zero. */
 		for (size_t byte = 0U; byte < size; byte++) {
-			uint32_t byte_intid = (offset - GICV3_VIRT_GICD_IPRIORITYR) +
+			uint32_t byte_intid = (offset - (uint32_t)GIC_DIST_IPRIORITYR) +
 					      (uint32_t)byte;
 
 			if (!gicv3_spi_accessible(state, byte_intid)) {
@@ -187,13 +185,14 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 	} else if (gicd_spi_config_word(offset, size, &index)) {
 		uint32_t config = 0U;
 
-		for (uint32_t bit = 0U; bit < 16U; bit++) {
-			uint32_t cfg_intid = ((uint32_t)index * 16U) + bit;
+		for (uint32_t bit = 0U; bit < (uint32_t)GIC_NUM_CFG_PER_REG; bit++) {
+			uint32_t cfg_intid = ((uint32_t)index * (uint32_t)GIC_NUM_CFG_PER_REG) +
+					     bit;
 
 			if ((cfg_intid < GICV3_VIRT_MAX_INTID) &&
 			    gicv3_spi_accessible(state, cfg_intid)) {
-				config |= ((uint32_t)state->spi_config[cfg_intid] & 3U) <<
-					  (bit * 2U);
+				config |= ((uint32_t)state->spi_config[cfg_intid] &
+					   (uint32_t)GICD_ICFGR_MASK) << (bit * 2U);
 			}
 		}
 		*value = config;
@@ -253,7 +252,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 
 	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
-	if ((offset == GICV3_VIRT_GICD_CTLR) && (size == sizeof(uint32_t))) {
+	if ((offset == GIC_DIST_CTLR) && (size == sizeof(uint32_t))) {
 		/*
 		 * A live LR on a resident vCPU cannot be retracted, so
 		 * disabling the Group 1 view must wait until every vCPU has
@@ -280,7 +279,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 				gicv3_unqueue_cpu_pending_locked(state, cpu);
 			}
 		}
-	} else if ((offset == GICV3_VIRT_GICD_STATUSR) &&
+	} else if ((offset == GIC_DIST_STATUSR) &&
 		   (size == sizeof(uint32_t))) {
 		/* No error status is recorded, so the register stays RAZ/WI. */
 	} else if ((offset >= GICD_LPI_BASE) && (offset < GICD_LPI_END) &&
@@ -288,17 +287,17 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		/* LPI registers are RAZ/WI. */
 	} else if (gicd_private_bank_reg(offset, size)) {
 		/* With ARE_NS enabled, distributor bank 0 (SGIs/PPIs) is RAZ/WI. */
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_IGROUPR, size, &index) ||
-		   gicd_spi_word(offset, GICV3_VIRT_GICD_IGROUPMODR, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_IGROUPR, size, &index) ||
+		   gicd_spi_word(offset, (uint32_t)GIC_DIST_IGROUPMODR, size, &index)) {
 		/*
 		 * Physical SPIs stay in Host Group 1.  With DS=0 the
 		 * Non-secure view is read-only, so group writes are ignored.
 		 */
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISENABLER, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISENABLER, size, &index)) {
 		state->spi_enable[index] |= (uint32_t)value &
 					    spi_accessible_mask(state, index);
 		gicv3_spi_physical_sync_locked(state);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICENABLER, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ICENABLER, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
 
@@ -316,7 +315,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		state->spi_enable[index] &= ~mask;
 		gicv3_unqueue_pending_word_locked(state, 0U, base_irq, mask);
 		gicv3_spi_physical_sync_locked(state);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISPENDR, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISPENDR, size, &index)) {
 		uint32_t mask = (uint32_t)value & spi_accessible_mask(state, index);
 		uint32_t shadow;
 		uint32_t promoted;
@@ -340,10 +339,8 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		promoted = gicv3_promote_pending_word_locked(state, 0U,
 							     base_irq, shadow);
 		state->spi_pending[index] |= shadow & ~promoted;
-		gicv3_spi_physical_write_bits_locked(state, index,
-						     GICV3_VIRT_GICD_ISPENDR,
-						     mask);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICPENDR, size, &index)) {
+		gicv3_spi_physical_set_pending_word_locked(state, index, mask);
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ICPENDR, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
 
@@ -354,13 +351,11 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		mask = (uint32_t)value & spi_accessible_mask(state, index);
 		base_irq = GICV3_VIRT_SPI_BASE + ((uint32_t)index * 32U);
 
-		gicv3_spi_physical_write_bits_locked(state, index,
-						     GICV3_VIRT_GICD_ICPENDR,
-						     mask);
+		gicv3_spi_physical_clear_pending_word_locked(state, index, mask);
 		/* Complete the physical clear before ICC_DIR can allow another ACK. */
 		barrier_dsync_fence_full();
 		gicv3_clear_pending_word_locked(state, 0U, base_irq, mask);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ISACTIVER, size, &index)) {
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ISACTIVER, size, &index)) {
 		uint32_t mask;
 		uint32_t remaining;
 		uint32_t base;
@@ -381,10 +376,8 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		if (state->physical) {
 			state->spi_phys_active[index] |= mask & state->spi_owned[index];
 		}
-		gicv3_spi_physical_write_bits_locked(state, index,
-						     GICV3_VIRT_GICD_ISACTIVER,
-						     mask);
-	} else if (gicd_spi_word(offset, GICV3_VIRT_GICD_ICACTIVER, size, &index)) {
+		gicv3_spi_physical_set_active_word_locked(state, index, mask);
+	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ICACTIVER, size, &index)) {
 		uint32_t mask;
 		uint32_t base_irq;
 
@@ -409,8 +402,9 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 			handled = false;
 			goto out;
 		}
-		for (uint32_t bit = 0U; bit < 16U; bit++) {
-			uint32_t cfg_intid = ((uint32_t)index * 16U) + bit;
+		for (uint32_t bit = 0U; bit < (uint32_t)GIC_NUM_CFG_PER_REG; bit++) {
+			uint32_t cfg_intid = ((uint32_t)index * (uint32_t)GIC_NUM_CFG_PER_REG) +
+					     bit;
 			uint8_t new_cfg;
 
 			if ((cfg_intid >= GICV3_VIRT_MAX_INTID) ||
@@ -425,7 +419,8 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 			if (gicv3_spi_owned(state, cfg_intid)) {
 				continue;
 			}
-			new_cfg = (uint8_t)(((uint32_t)value >> (bit * 2U)) & 3U);
+			new_cfg = (uint8_t)(((uint32_t)value >> (bit * 2U)) &
+					    (uint32_t)GICD_ICFGR_MASK);
 			if (new_cfg != state->spi_config[cfg_intid]) {
 				gicv3_unqueue_pending_lr_locked(state, 0U,
 								cfg_intid);
@@ -475,11 +470,11 @@ static bool typer_read(uint64_t typer, uint32_t offset, size_t size,
 	uint32_t relative;
 
 	if (!gicv3_mmio_access_size_valid(size) ||
-	    (offset < GICV3_VIRT_GICR_TYPER)) {
+	    (offset < (uint32_t)GICR_TYPER)) {
 		return false;
 	}
 
-	relative = offset - GICV3_VIRT_GICR_TYPER;
+	relative = offset - (uint32_t)GICR_TYPER;
 	if (((size_t)relative >= sizeof(uint64_t)) ||
 	    (size > (sizeof(uint64_t) - (size_t)relative))) {
 		return false;
@@ -501,8 +496,7 @@ static uint32_t pending_spi_word(struct gicv3_state *gic, size_t word)
 		 * the Host acknowledges it, so mirror the hardware pending
 		 * state instead of only the software shadow bits.
 		 */
-		pending |= gicv3_spi_physical_read_bits_locked(
-			gic, word, GICV3_VIRT_GICD_ISPENDR);
+		pending |= gicv3_spi_physical_pending_word_locked(gic, word);
 	}
 
 	while (level_bits != 0U) {
@@ -610,10 +604,10 @@ static bool bank_priority_write(const struct gicv3_state *gic,
 	uint32_t relative;
 
 	if (!gicv3_mmio_access_size_valid(size) ||
-	    (offset < GICV3_VIRT_GICD_IPRIORITYR)) {
+	    (offset < (uint32_t)GIC_DIST_IPRIORITYR)) {
 		return false;
 	}
-	relative = offset - GICV3_VIRT_GICD_IPRIORITYR;
+	relative = offset - (uint32_t)GIC_DIST_IPRIORITYR;
 	if ((relative >= 32U) || (size > ((size_t)32U - (size_t)relative))) {
 		return false;
 	}
@@ -635,29 +629,29 @@ static bool bank_read(struct gicv3_state *gic, uint32_t cpu,
 	struct gicv3_irq_bank *irqs = &gicv3_cpu_data(gic, cpu)->private;
 	size_t index;
 
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_IGROUPR,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_IGROUPR,
 			   1U, size, &index)) {
 		*value = UINT32_MAX;
-	} else if (gicv3_reg_word(offset, GICV3_VIRT_GICD_IGROUPMODR,
+	} else if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_IGROUPMODR,
 				  1U, size, &index)) {
 		*value = 0ULL;
-	} else if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISENABLER,
+	} else if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISENABLER,
 				  1U, size, &index) ||
-		   gicv3_reg_word(offset, GICV3_VIRT_GICD_ICENABLER,
+		   gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICENABLER,
 				  1U, size, &index)) {
 		*value = irqs->enable & gicv3_deliverable_bank_mask(gic);
-	} else if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISPENDR,
+	} else if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISPENDR,
 				  1U, size, &index) ||
-		   gicv3_reg_word(offset, GICV3_VIRT_GICD_ICPENDR,
+		   gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICPENDR,
 				  1U, size, &index)) {
 		/* Loaded pending interrupts are only visible after a save. */
 		if (gicv3_any_resident(gic)) {
 			return false;
 		}
 		*value = pending_bank_word(gic, cpu);
-	} else if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISACTIVER,
+	} else if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISACTIVER,
 				  1U, size, &index) ||
-		   gicv3_reg_word(offset, GICV3_VIRT_GICD_ICACTIVER,
+		   gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICACTIVER,
 				  1U, size, &index)) {
 		if (gicv3_any_resident(gic)) {
 			return false;
@@ -667,14 +661,14 @@ static bool bank_read(struct gicv3_state *gic, uint32_t cpu,
 				       offset, size, value)) {
 		/* Undeliverable private interrupts read as zero. */
 		for (size_t byte = 0U; byte < size; byte++) {
-			uint32_t irq = (offset - GICV3_VIRT_GICD_IPRIORITYR) +
+			uint32_t irq = (offset - (uint32_t)GIC_DIST_IPRIORITYR) +
 				       (uint32_t)byte;
 
 			if (!gicv3_irq_is_deliverable(gic, irq)) {
 				*value &= ~(UINT64_C(0xff) << ((uint32_t)byte * 8U));
 			}
 		}
-	} else if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ICFGR,
+	} else if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICFGR,
 				  2U, size, &index)) {
 		*value = irqs->config[index] &
 			 gicv3_deliverable_icfgr_mask(gic, index);
@@ -693,18 +687,18 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 	uint32_t mask = (uint32_t)value & gicv3_deliverable_bank_mask(gic);
 	size_t index;
 
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_IGROUPR,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_IGROUPR,
 			   1U, size, &index) ||
-	    gicv3_reg_word(offset, GICV3_VIRT_GICD_IGROUPMODR,
+	    gicv3_reg_word(offset, (uint32_t)GIC_DIST_IGROUPMODR,
 			   1U, size, &index)) {
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISENABLER,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISENABLER,
 			   1U, size, &index)) {
 		irqs->enable |= mask;
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ICENABLER,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICENABLER,
 			   1U, size, &index)) {
 		/*
 		 * The hardware LR does not consult software enable, so loaded
@@ -717,7 +711,7 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 		gicv3_unqueue_pending_word_locked(gic, cpu, 0U, mask);
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISPENDR,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISPENDR,
 			   1U, size, &index)) {
 		uint32_t promoted;
 
@@ -732,7 +726,7 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 		irqs->pending |= mask & ~promoted;
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ICPENDR,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICPENDR,
 			   1U, size, &index)) {
 		if (gicv3_any_resident(gic)) {
 			return false;
@@ -743,7 +737,7 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 		}
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ISACTIVER,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ISACTIVER,
 			   1U, size, &index)) {
 		if (gicv3_any_resident(gic)) {
 			return false;
@@ -751,7 +745,7 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 		irqs->active |= merge_active_lrs(&gicv3_cpu_data(gic, cpu)->cpuif, 0U, mask);
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ICACTIVER,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICACTIVER,
 			   1U, size, &index)) {
 		if (gicv3_any_resident(gic)) {
 			return false;
@@ -762,7 +756,7 @@ static bool bank_write(struct gicv3_state *gic, uint32_t cpu,
 	if (bank_priority_write(gic, irqs, offset, size, value)) {
 		return true;
 	}
-	if (gicv3_reg_word(offset, GICV3_VIRT_GICD_ICFGR,
+	if (gicv3_reg_word(offset, (uint32_t)GIC_DIST_ICFGR,
 			   2U, size, &index)) {
 		/*
 		 * This controller models level-triggered PPIs. Keep the trigger
@@ -797,32 +791,32 @@ bool gicv3_virt_gicr_mmio_read(struct gicv3_virt_state *gic,
 	typer = ((cpu->affinity & GENMASK64(23, 0)) |
 		 ((cpu->affinity >> 8U) & GENMASK64(31, 24))) <<
 		GICV3_VIRT_REDIST_TYPER_AFFINITY_SHIFT;
-	typer |= (uint64_t)index << 8U;
+	typer |= (uint64_t)index << (uint32_t)GICR_TYPER_PROCESSOR_NUMBER_SHIFT;
 	if (((size_t)index + 1U) == state->cpu_count) {
 		typer |= GICV3_VIRT_REDIST_TYPER_LAST;
 	}
 	key = k_spin_lock(&state->lock);
-	if ((offset == GICV3_VIRT_GICR_CTLR) &&
+	if ((offset == (uint32_t)GICR_CTLR) &&
 	    (size == sizeof(uint32_t))) {
 		*value = cpu->gicr_ctlr;
-	} else if ((offset == GICV3_VIRT_GICR_IIDR) &&
+	} else if ((offset == (uint32_t)GICR_IIDR) &&
 		   (size == sizeof(uint32_t))) {
 		*value = GICV3_VIRT_IIDR;
 	} else if (typer_read(typer, offset, size, value)) {
 		handled = true;
-	} else if (((offset == GICV3_VIRT_GICR_STATUSR) ||
-		    (offset == GICV3_VIRT_GICR_PWRR)) &&
+	} else if (((offset == (uint32_t)GICR_STATUSR) ||
+		    (offset == (uint32_t)GICR_PWRR)) &&
 		   (size == sizeof(uint32_t))) {
 		*value = 0ULL;
 	} else if ((size == sizeof(uint32_t)) &&
 		   gicv3_id_read(offset, GICV3_VIRT_PIDR0_REDIST,
 				 value)) {
 		handled = true;
-	} else if ((offset == GICV3_VIRT_GICR_WAKER) &&
+	} else if ((offset == (uint32_t)GICR_WAKER) &&
 		   (size == sizeof(uint32_t))) {
 		*value = cpu->gicr_waker;
-	} else if (((offset == GICV3_VIRT_GICR_PROPBASER) ||
-		    (offset == GICV3_VIRT_GICR_PENDBASER)) &&
+	} else if (((offset == (uint32_t)GICR_PROPBASER) ||
+		    (offset == (uint32_t)GICR_PENDBASER)) &&
 		   ((size == sizeof(uint32_t)) || (size == sizeof(uint64_t)))) {
 		*value = 0ULL;
 	} else if ((offset < GICV3_VIRT_GICR_SGI_BASE) ||
@@ -858,7 +852,7 @@ bool gicv3_virt_gicr_mmio_write(struct gicv3_virt_state *gic,
 	cpu = gicv3_cpu_data(state, index);
 	offset %= GICV3_VIRT_GICR_FRAME_SIZE;
 	key = k_spin_lock(&state->lock);
-	if ((offset == GICV3_VIRT_GICR_CTLR) &&
+	if ((offset == (uint32_t)GICR_CTLR) &&
 	    (size == sizeof(uint32_t))) {
 		/*
 		 * LPIs and direct LPI/DPG delivery are not modelled, and the
@@ -867,21 +861,21 @@ bool gicv3_virt_gicr_mmio_write(struct gicv3_virt_state *gic,
 		 * Guest polling for write completion would spin forever.
 		 */
 		cpu->gicr_ctlr = 0U;
-	} else if ((offset == GICV3_VIRT_GICR_WAKER) &&
+	} else if ((offset == (uint32_t)GICR_WAKER) &&
 		   (size == sizeof(uint32_t))) {
 		/*
 		 * ChildrenAsleep follows ProcessorSleep because the virtual
 		 * redistributor has no asynchronous children to quiesce.
 		 */
-		cpu->gicr_waker = (((uint32_t)value & gicv3_bit32(1U)) != 0U) ?
-				  (gicv3_bit32(1U) | gicv3_bit32(2U)) : 0U;
-	} else if (((offset == GICV3_VIRT_GICR_STATUSR) ||
-		    (offset == GICV3_VIRT_GICR_PWRR)) &&
+		cpu->gicr_waker = (((uint32_t)value & (uint32_t)BIT(GICR_WAKER_PS)) != 0U) ?
+				  GICV3_VIRT_WAKER_SLEEP_MASK : 0U;
+	} else if (((offset == (uint32_t)GICR_STATUSR) ||
+		    (offset == (uint32_t)GICR_PWRR)) &&
 		   (size == sizeof(uint32_t))) {
 		/* No error status is recorded, so the register stays RAZ/WI. */
 		handled = true;
-	} else if (((offset == GICV3_VIRT_GICR_PROPBASER) ||
-		    (offset == GICV3_VIRT_GICR_PENDBASER)) &&
+	} else if (((offset == (uint32_t)GICR_PROPBASER) ||
+		    (offset == (uint32_t)GICR_PENDBASER)) &&
 		   ((size == sizeof(uint32_t)) || (size == sizeof(uint64_t)))) {
 		handled = true;
 	} else if ((offset < GICV3_VIRT_GICR_SGI_BASE) ||

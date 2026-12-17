@@ -747,7 +747,8 @@ static uint32_t irq_scan_word(const struct gicv3_state *gic, uint32_t cpu,
 		size_t spi = word - 1U;
 
 		accessible = gic->spi_owned[spi] | gic->vspi_mask[spi];
-		if (spi == gicv3_spi_word(GICV3_VIRT_MAX_ASSIGNED_INTID)) {
+		if ((GICV3_VIRT_MAX_ASSIGNED_INTID < GICV3_VIRT_MAX_INTID) &&
+		    (spi == gicv3_spi_word(GICV3_VIRT_MAX_ASSIGNED_INTID))) {
 			/* INTIDs from GICV3_VIRT_MAX_ASSIGNED_INTID are reserved. */
 			accessible &= gicv3_spi_mask(GICV3_VIRT_MAX_ASSIGNED_INTID) - 1U;
 		}
@@ -923,8 +924,7 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 
 	deliverable = gic->lifecycle &&
 		      ((gic->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) != 0U) &&
-		      ((cpu->gicr_waker &
-			(gicv3_bit32(1U) | gicv3_bit32(2U))) == 0U);
+		      ((cpu->gicr_waker & GICV3_VIRT_WAKER_SLEEP_MASK) == 0U);
 
 	/*
 	 * A disabled distributor group must retract every saved pending
@@ -1317,7 +1317,7 @@ bool gicv3_virt_cpu_has_pending(struct gicv3_virt_state *gic, uint32_t cpu)
 		goto out;
 	}
 	cpu_state = gicv3_cpu_data(gic_state, cpu);
-	if ((cpu_state->gicr_waker & (gicv3_bit32(1U) | gicv3_bit32(2U))) != 0U) {
+	if ((cpu_state->gicr_waker & GICV3_VIRT_WAKER_SLEEP_MASK) != 0U) {
 		goto out;
 	}
 

@@ -82,25 +82,27 @@ static inline mem_addr_t gic_get_rdist(void)
 	return gic_rdists[arch_curr_cpu()->id];
 }
 
+void arm_gic_dist_wait_rwp(void)
+{
+	while ((sys_read32(GICD_CTLR) & BIT(GICD_CTLR_RWP)) != 0U) {
+		;
+	}
+}
+
 /*
  * Wait for register write pending
  * TODO: add timed wait
  */
 static int gic_wait_rwp(uint32_t intid)
 {
-	uint32_t rwp_mask;
-	mem_addr_t base;
-
 	if (intid < GIC_SPI_INT_BASE) {
-		base = (gic_get_rdist() + GICR_CTLR);
-		rwp_mask = BIT(GICR_CTLR_RWP);
-	} else {
-		base = GICD_CTLR;
-		rwp_mask = BIT(GICD_CTLR_RWP);
-	}
+		mem_addr_t base = gic_get_rdist() + GICR_CTLR;
 
-	while (sys_read32(base) & rwp_mask) {
-		;
+		while ((sys_read32(base) & BIT(GICR_CTLR_RWP)) != 0U) {
+			;
+		}
+	} else {
+		arm_gic_dist_wait_rwp();
 	}
 
 	return 0;
