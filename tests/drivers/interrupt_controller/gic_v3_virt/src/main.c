@@ -1085,6 +1085,33 @@ ZTEST(gic_virt, test_cpuif_hcr_tc_and_sre_el2_trapping)
 	zassert_equal(sys_rd(ICC_SYS(SRE)), ICC_SRE_ELx_DIB_BIT | ICC_SRE_ELx_SRE_BIT);
 }
 
+ZTEST(gic_virt, test_local_sysreg_trap_tracks_live_cpuif)
+{
+	const struct gicv3_virt_config config = {
+		.phys_affinities = affinities,
+		.affinity_count = ARRAY_SIZE(affinities),
+	};
+	struct gicv3_virt_cpuif_host_state host;
+	uint64_t value = 0x80U;
+	unsigned int key;
+
+	zassert_ok(gicv3_virt_configure(&gic, &config, 0U));
+	key = irq_lock();
+	(void)load_lr0(0U, &host);
+	OBSERVE(gicv3_virt_sysreg_trap(&gic, 0U, ICC_SYS(PMR), false, &value) == 0);
+	OBSERVE(FIELD_GET(ICH_VMCR_EL2_VPMR_MASK, read_sysreg(ICH_VMCR_EL2)) == 0x80U);
+	write_sysreg(1U, ICH_AP1R0_EL2);
+	barrier_isync_fence_full();
+	OBSERVE(gicv3_virt_sysreg_trap(&gic, 0U, ICC_SYS(RPR), true, &value) == 0);
+	OBSERVE(value == 0U);
+	OBSERVE(gicv3_virt_sysreg_trap(&gic, 0U, ICC_SYS(AP1R0), false, &value) == 0);
+	OBSERVE(read_sysreg(ICH_AP1R0_EL2) == 0U);
+	save_cpuif(0U, &host);
+	irq_unlock(key);
+	zassert_equal(sys_rd(ICC_SYS(PMR)), 0x80U);
+	zassert_equal(sys_rd(ICC_SYS(RPR)), 0xffU);
+}
+
 ZTEST(gic_virt, test_group1_and_eoi_mode_fixed_zero)
 {
 	struct gicv3_virt_cpuif_host_state host;
@@ -1235,6 +1262,23 @@ ZTEST(gic_virt, test_icc_rpr_and_apr_tracking)
 		zassert_equal(sys_rd(ICC_SYS(RPR)), 0xffU);
 		sys_wr(ICC_SYS(AP0R3), 0U);
 	}
+}
+
+ZTEST(gic_virt, test_sgi_eoi_maintenance_on_overflow)
+{
+	uint64_t lr;
+
+	wr_gicr(0U, 0x10100U, BIT(1));
+	zassert_equal(gicv3_virt_send_sgi(&gic, 0U, BIT64(24) | BIT64(0)), BIT64(0));
+	lr = cycle_lr0(0U, NULL);
+	zassert_equal(FIELD_GET(ICH_LR_EL2_VINTID_MASK, lr), 1U);
+	zassert_equal(lr & ICH_LR_EL2_EOI, 0U);
+
+	wr_dist(0x104U, UINT32_MAX);
+	wr_dist(0x204U, UINT32_MAX);
+	lr = cycle_lr0(0U, NULL);
+	zassert_equal(FIELD_GET(ICH_LR_EL2_VINTID_MASK, lr), 1U);
+	zassert_not_equal(lr & ICH_LR_EL2_EOI, 0U);
 }
 
 ZTEST(gic_virt, test_lr_overflow_maintenance_and_cpu_has_pending)

@@ -366,6 +366,22 @@ int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
 int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
 			     enum gicv3_virt_sysreg reg, uint64_t value);
 
+/**
+ * @brief Emulate a common register trap on a saved or locally loaded interface.
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu vCPU that took the trap.
+ * @param reg Trapped common register.
+ * @param read True for a read, false for a write.
+ * @param[in,out] value Write operand or destination for the read result.
+ *
+ * @retval 0 The register access completed.
+ * @retval -EINVAL Invalid instance, vCPU, register or value pointer.
+ * @retval -EBUSY The resident interface is remote or common traps are disabled.
+ */
+int gicv3_virt_sysreg_trap(struct gicv3_virt_state *gic, uint32_t cpu,
+			   enum gicv3_virt_sysreg reg, bool read, uint64_t *value);
+
 bool gicv3_virt_gicr_mmio_read(struct gicv3_virt_state *gic,
 				  uint32_t offset, size_t size,
 				  uint64_t *value);
