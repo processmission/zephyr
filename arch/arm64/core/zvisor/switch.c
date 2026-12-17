@@ -18,6 +18,8 @@
 #include "switch.h"
 
 #define SPSR_M_AARCH32_BIT	BIT64(4)
+#define HOST_USES_SP_EL0 \
+	(IS_ENABLED(CONFIG_ARM64_SAFE_EXCEPTION_STACK) || IS_ENABLED(CONFIG_USERSPACE))
 
 /*
  * Static capabilities sampled once per logical CPU. Indexed by ctx->lcpu only
@@ -33,7 +35,7 @@ struct arm64_vcpu_cpu_caps {
 static struct arm64_vcpu_cpu_caps arm64_vcpu_cpu_caps[CONFIG_MP_MAX_NUM_CPUS];
 
 extern int arm64_vcpu_run(struct arm64_vcpu_context *ctx,
-			  struct z_arm64_fp_context *host_fp_context);
+			  struct z_arm64_fp_context *host_fp_context, uint64_t guest_cptr);
 
 static bool guest_pstate_valid(uint64_t pstate)
 {
@@ -371,16 +373,21 @@ int arm64_vcpu_load(struct arm64_vcpu_session *session, struct arm64_vcpu_contex
 	session->host_tpidr_el0 = read_sysreg(tpidr_el0);
 	session->host_tpidr_el1 = read_sysreg(tpidr_el1);
 	session->host_tpidrro_el0 = read_tpidrro_el0();
+	if (!IS_ENABLED(CONFIG_ARCH_HAS_CUSTOM_CURRENT_IMPL)) {
+		write_tpidr_el1(ctx->el1.tpidr_el1);
+	}
+	if (!IS_ENABLED(CONFIG_THREAD_LOCAL_STORAGE)) {
+		write_sysreg(ctx->el1.tpidr_el0, tpidr_el0);
+	}
+	if (!HOST_USES_SP_EL0) {
+		write_sp_el0(ctx->el1.sp_el0);
+	}
 	return 0;
 }
 
 int arm64_vcpu_run_once(struct arm64_vcpu_session *session, struct arm64_vcpu_context *ctx)
 {
 	struct z_arm64_fp_context host_fp;
-	uint64_t guest_tpidr_el0;
-	uint64_t guest_tpidr_el1;
-	uint64_t guest_tpidrro;
-	uint64_t guest_sp_el0;
 	int ret;
 
 	if (!guest_pstate_valid(ctx->pstate)) {
@@ -388,45 +395,39 @@ int arm64_vcpu_run_once(struct arm64_vcpu_session *session, struct arm64_vcpu_co
 	}
 	/* A Host trap handler may have acquired FP ownership since the last exit. */
 	arch_flush_local_fpu();
-	write_cptr_el2(session->guest_cptr);
-	/*
-	 * The Guest thread pointer registers are live only across the assembly
-	 * trampoline: instrumentation hooks in C resolve the current CPU and
-	 * thread through them.
-	 */
-	__asm__ volatile("msr tpidr_el0, %0\n\t"
-			 "msr tpidr_el1, %1\n\t"
-			 "msr tpidrro_el0, %2\n\t"
-			 "msr sp_el0, %3\n\t"
-			 "isb"
-			 : : "r"(ctx->el1.tpidr_el0),
-			     "r"(ctx->el1.tpidr_el1),
-			     "r"(ctx->el1.tpidrro_el0), "r"(ctx->el1.sp_el0) : "memory");
-	ret = arm64_vcpu_run(ctx, &host_fp);
-	__asm__ volatile("mrs %0, tpidr_el0\n\t"
-			 "mrs %1, tpidr_el1\n\t"
-			 "mrs %2, tpidrro_el0\n\t"
-			 "mrs %3, sp_el0"
-			 : "=r"(guest_tpidr_el0), "=r"(guest_tpidr_el1),
-			   "=r"(guest_tpidrro), "=r"(guest_sp_el0) : : "memory");
-	__asm__ volatile("msr sp_el0, %3\n\t"
-			 "msr tpidr_el0, %0\n\t"
-			 "msr tpidr_el1, %1\n\t"
-			 "msr tpidrro_el0, %2\n\t"
-			 "isb"
-			 : : "r"(session->host_tpidr_el0),
-			     "r"(session->host_tpidr_el1),
-			     "r"(session->host_tpidrro_el0), "r"(session->host_sp_el0) : "memory");
+	if (HOST_USES_SP_EL0) {
+		write_sp_el0(ctx->el1.sp_el0);
+	}
+	if (IS_ENABLED(CONFIG_THREAD_LOCAL_STORAGE)) {
+		write_sysreg(ctx->el1.tpidr_el0, tpidr_el0);
+	}
+	/* SMP may keep _current in TPIDR_EL1 independently of the CPU pointer. */
+	if (IS_ENABLED(CONFIG_ARCH_HAS_CUSTOM_CURRENT_IMPL)) {
+		write_tpidr_el1(ctx->el1.tpidr_el1);
+	}
+	/* The trampoline synchronizes these writes before ERET. */
+	write_tpidrro_el0(ctx->el1.tpidrro_el0);
+	ret = arm64_vcpu_run(ctx, &host_fp, session->guest_cptr);
+	ctx->el1.tpidrro_el0 = read_tpidrro_el0();
+	write_tpidrro_el0(session->host_tpidrro_el0);
+	if (IS_ENABLED(CONFIG_ARCH_HAS_CUSTOM_CURRENT_IMPL)) {
+		ctx->el1.tpidr_el1 = read_tpidr_el1();
+		write_tpidr_el1(session->host_tpidr_el1);
+	}
+	if (IS_ENABLED(CONFIG_THREAD_LOCAL_STORAGE)) {
+		ctx->el1.tpidr_el0 = read_sysreg(tpidr_el0);
+		write_sysreg(session->host_tpidr_el0, tpidr_el0);
+	}
+	if (HOST_USES_SP_EL0) {
+		ctx->el1.sp_el0 = read_sp_el0();
+		write_sp_el0(session->host_sp_el0);
+	}
 	/*
 	 * The trampoline returns with TFP clear. Restore the Host controls
 	 * with FP trapped until the current thread acquires ownership again.
 	 */
 	write_cptr_el2(session->host.cptr | CPTR_TFP_BIT);
 	barrier_isync_fence_full();
-	ctx->el1.sp_el0 = guest_sp_el0;
-	ctx->el1.tpidr_el0 = guest_tpidr_el0;
-	ctx->el1.tpidr_el1 = guest_tpidr_el1;
-	ctx->el1.tpidrro_el0 = guest_tpidrro;
 	return ret;
 }
 
@@ -435,6 +436,18 @@ int arm64_vcpu_put(struct arm64_vcpu_session *session, struct arm64_vcpu_context
 {
 	int ret = 0;
 
+	if (!IS_ENABLED(CONFIG_ARCH_HAS_CUSTOM_CURRENT_IMPL)) {
+		ctx->el1.tpidr_el1 = read_tpidr_el1();
+		write_tpidr_el1(session->host_tpidr_el1);
+	}
+	if (!IS_ENABLED(CONFIG_THREAD_LOCAL_STORAGE)) {
+		ctx->el1.tpidr_el0 = read_sysreg(tpidr_el0);
+		write_sysreg(session->host_tpidr_el0, tpidr_el0);
+	}
+	if (!HOST_USES_SP_EL0) {
+		ctx->el1.sp_el0 = read_sp_el0();
+		write_sp_el0(session->host_sp_el0);
+	}
 	guest_timer_save(ctx);
 	el1_state_save(&ctx->el1);
 	if (gic != NULL && gic->state != NULL) {

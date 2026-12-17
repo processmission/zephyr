@@ -37,7 +37,6 @@
 
 #define INV_MPID	UINT64_MAX
 
-#define SGI_SCHED_IPI	0
 #define SGI_MMCFG_IPI	1
 #define SGI_FPU_IPI	2
 #define SGI_COREDUMP_FREEZE_IPI	3
@@ -345,6 +344,17 @@ static void send_ipi(unsigned int ipi, uint32_t cpu_bitmap)
 #if defined(CONFIG_ARM64_VCPU)
 static atomic_t el2_timer_cpu;
 static atomic_t el2_timer_handoff;
+static atomic_t sched_ipi_pending;
+
+void z_arm64_vcpu_kick(uint32_t cpu)
+{
+	send_ipi(SGI_SCHED_IPI, BIT(cpu));
+}
+
+bool z_arm64_sched_ipi_pending(void)
+{
+	return atomic_test_bit(&sched_ipi_pending, arch_curr_cpu()->id);
+}
 
 void z_arm64_el2_timer_cpu_set(unsigned int cpu)
 {
@@ -360,7 +370,7 @@ void z_arm64_el2_timer_handoff(void)
 {
 	(void)atomic_set(&el2_timer_handoff, 1);
 	barrier_dsync_fence_full();
-	send_ipi(SGI_SCHED_IPI, BIT(z_arm64_el2_timer_cpu_get()));
+	arch_sched_directed_ipi(BIT(z_arm64_el2_timer_cpu_get()));
 }
 #endif
 
@@ -369,6 +379,7 @@ void z_arm64_sched_ipi_handler(const void *unused)
 	ARG_UNUSED(unused);
 
 #if defined(CONFIG_ARM64_VCPU)
+	atomic_clear_bit(&sched_ipi_pending, arch_curr_cpu()->id);
 	if (arch_curr_cpu()->id == z_arm64_el2_timer_cpu_get() &&
 	    atomic_clear(&el2_timer_handoff) != 0) {
 		/*
@@ -389,11 +400,15 @@ void z_arm64_sched_ipi_handler(const void *unused)
 
 void arch_sched_broadcast_ipi(void)
 {
-	send_ipi(SGI_SCHED_IPI, IPI_ALL_CPUS_MASK);
+	arch_sched_directed_ipi(IPI_ALL_CPUS_MASK);
 }
 
 void arch_sched_directed_ipi(uint32_t cpu_bitmap)
 {
+#if defined(CONFIG_ARM64_VCPU)
+	/* A Host IPI can coalesce with a vCPU kick even with an empty run queue. */
+	(void)atomic_or(&sched_ipi_pending, cpu_bitmap & ~BIT(arch_curr_cpu()->id));
+#endif
 	send_ipi(SGI_SCHED_IPI, cpu_bitmap);
 }
 

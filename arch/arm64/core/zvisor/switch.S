@@ -105,18 +105,16 @@ SECTION_FUNC(TEXT, arm64_vcpu_run)
 	stp	x25, x26, [sp, #48]
 	stp	x27, x28, [sp, #64]
 	stp	x29, x30, [sp, #80]
-	mrs	x2, tpidr_el2
-	stp	x1, x2, [sp, #VCPU_RUN_HOST_FP_OFF]
+	mrs	x3, tpidr_el2
+	stp	x1, x3, [sp, #VCPU_RUN_HOST_FP_OFF]
 	/*
 	 * Defer FP/SIMD save/restore until the Guest executes its first
 	 * FP/SIMD instruction. Save the EL2 CPTR value with TFP cleared and
 	 * track lazy FP ownership in the trampoline frame.
 	 */
-	mrs	x3, cptr_el2
-	bic	x3, x3, #CPTR_TFP_BIT
+	bic	x3, x2, #CPTR_TFP_BIT
 	stp	xzr, x3, [sp, #VCPU_RUN_FP_LOADED_OFF]
-	orr	x3, x3, #CPTR_TFP_BIT
-	msr	cptr_el2, x3
+	msr	cptr_el2, x2
 
 	mov	x19, x0
 	msr	tpidr_el2, x19

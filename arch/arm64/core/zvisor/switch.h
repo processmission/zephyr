@@ -94,9 +94,16 @@ int arm64_vcpu_load(struct arm64_vcpu_session *session, struct arm64_vcpu_contex
 		    const struct arm64_vcpu_gic *gic);
 
 /**
- * Run to one exit. Only the exit record, PC, PSTATE, general registers and
- * thread pointers are current in memory. Other Guest state remains live.
- * Returns zero on exit or -EINVAL for an invalid Guest PSTATE.
+ * @brief Run to one exit with Guest system registers still resident.
+ *
+ * Only the exit record, PC, PSTATE, general registers, SP_EL1 and TPIDRRO_EL0
+ * are guaranteed current in memory until arm64_vcpu_put().
+ *
+ * @param session Loaded vCPU session.
+ * @param[in,out] ctx Guest context bound to the session.
+ *
+ * @retval 0 A hardware exit was captured.
+ * @retval -EINVAL Invalid Guest PSTATE.
  */
 int arm64_vcpu_run_once(struct arm64_vcpu_session *session, struct arm64_vcpu_context *ctx);
 
@@ -179,6 +186,21 @@ int zvisor_arm64_sysreg_handle(struct arm64_vcpu_context *ctx,
 #endif /* CONFIG_ARM64_VCPU */
 
 #if defined(CONFIG_SMP) && defined(CONFIG_ARM64_VCPU)
+/**
+ * @brief Send a vCPU wakeup on the scheduler SGI.
+ *
+ * @param cpu Logical target CPU.
+ */
+void z_arm64_vcpu_kick(uint32_t cpu);
+
+/**
+ * @brief Check for Host work sharing an acknowledged scheduler SGI.
+ *
+ * @retval true The local CPU must dispatch the scheduler ISR.
+ * @retval false No Host request was recorded.
+ */
+bool z_arm64_sched_ipi_pending(void);
+
 /** Select the logical CPU that keeps the Host EL2 timer live (default 0). */
 void z_arm64_el2_timer_cpu_set(unsigned int cpu);
 /** Return the logical CPU that keeps the Host EL2 timer live. */
