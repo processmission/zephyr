@@ -463,6 +463,39 @@ ZTEST(gic_virt, test_resident_mmio_and_sysreg_access_rejected)
 	zassert_equal(sys_rd(ICC_SYS(PMR)), 0xf0U);
 }
 
+ZTEST(gic_virt, test_resident_refill_and_distributor_writes)
+{
+	struct gicv3_virt_cpuif_host_state host;
+	uint64_t released;
+	uint64_t lr;
+	unsigned int key;
+
+	wr_dist(0x204U, BIT(0));
+	key = irq_lock();
+	OBSERVE(load_lr0(0U, &host) == 0U);
+	OBSERVE(gicv3_virt_gicd_mmio_try_write(&gic, 0x420U, 1U, 0x60U));
+	OBSERVE(gicv3_virt_gicd_mmio_try_write(&gic, 0x104U, 4U, BIT(0)));
+	OBSERVE(gicv3_virt_cpuif_refill_resident(&gic, 0U, &host, &released) == 0);
+	OBSERVE(released == 0U);
+	lr = read_sysreg(ICH_LR0_EL2);
+	OBSERVE(FIELD_GET(ICH_LR_EL2_VINTID_MASK, lr) == 32U);
+	OBSERVE((lr & ICH_LR_EL2_STATE_MASK) == ICH_LR_EL2_STATE_PENDING);
+	OBSERVE(!gicv3_virt_gicd_mmio_try_write(&gic, 0x420U, 1U, 0x80U));
+	OBSERVE(!gicv3_virt_gicd_mmio_try_write(&gic, 0xc08U, 4U, 2U));
+	OBSERVE(gicv3_virt_gicd_mmio_try_write(&gic, 0xc0cU, 4U, 2U));
+	OBSERVE(!gicv3_virt_gicd_mmio_try_write(&gic, 0x184U, 4U, BIT(0)));
+	OBSERVE(gicv3_virt_sync_begin(&gic, 1U) == -EAGAIN);
+	OBSERVE(gicv3_virt_cpuif_refill_resident(&gic, 0U, &host, NULL) == -EAGAIN);
+	OBSERVE(!gicv3_virt_gicd_mmio_try_write(&gic, 0x104U, 4U, BIT(1)));
+	gicv3_virt_sync_end(&gic, 1U);
+	OBSERVE(read_sysreg(ICH_LR0_EL2) == lr);
+	save_cpuif(0U, &host);
+	irq_unlock(key);
+	zassert_equal(rd_dist(0x104U), BIT(0));
+	zassert_equal(rd_dist(0x204U), BIT(0));
+	zassert_equal(rd_dist(0x420U) & 0xffU, 0x60U);
+}
+
 ZTEST(gic_virt, test_distributor_disable_gating)
 {
 	wr_dist(0x104U, BIT(0));

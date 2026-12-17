@@ -158,6 +158,26 @@ uint64_t gicv3_virt_send_sgi(struct gicv3_virt_state *gic, uint32_t source,
 int gicv3_virt_cpuif_load(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	struct gicv3_virt_cpuif_host_state *host);
+
+/**
+ * @brief Retire completed list entries and inject pending interrupts in place.
+ *
+ * Keep local interrupts masked from load through the final save. The interface
+ * remains resident on success and on failure.
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu Index of the resident vCPU.
+ * @param host Host state supplied to the matching load.
+ * @param[out] released_spis Optional SPI release mask, as for CPU interface save.
+ *
+ * @retval 0 The local list registers were refilled.
+ * @retval -EINVAL Invalid arguments or mismatched resident interface.
+ * @retval -EAGAIN A synchronization owner needs the interface saved.
+ */
+int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
+				     const struct gicv3_virt_cpuif_host_state *host,
+				     uint64_t *released_spis);
+
 int gicv3_virt_cpuif_save(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	const struct gicv3_virt_cpuif_host_state *host,
@@ -311,6 +331,20 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 				   uint32_t offset, size_t size,
 				   uint64_t value);
+/**
+ * @brief Try a distributor write without draining remote CPU interfaces.
+ *
+ * @param gic Virtual GIC instance.
+ * @param offset Byte offset in the distributor.
+ * @param size Access width in bytes.
+ * @param value Value to write.
+ *
+ * @retval true The write completed under the distributor lock.
+ * @retval false No change was made. Retry with a synchronized view.
+ */
+bool gicv3_virt_gicd_mmio_try_write(struct gicv3_virt_state *gic, uint32_t offset, size_t size,
+				    uint64_t value);
+
 /** Emulated common CPU-interface register trapped by ICH_HCR_EL2.TC. */
 enum gicv3_virt_sysreg {
 	GICV3_VIRT_SYSREG_ICC_SRE,

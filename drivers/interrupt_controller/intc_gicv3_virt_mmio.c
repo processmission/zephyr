@@ -235,9 +235,56 @@ static uint32_t merge_active_lrs(struct gicv3_cpuif_state *state, uint32_t base,
 	return mask;
 }
 
-bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
-				uint32_t offset, size_t size,
-				uint64_t value)
+static bool resident_lr_in_range(const struct gicv3_state *gic, uint32_t first, size_t count)
+{
+	for (uint32_t cpu = 0U; cpu < gic->cpu_count; cpu++) {
+		const struct gicv3_cpuif_state *state = &gicv3_cpu_data(gic, cpu)->cpuif;
+
+		if (!state->resident) {
+			continue;
+		}
+		/* A Guest can change LR state but cannot introduce a new INTID. */
+		for (size_t slot = 0U; slot < state->lr_count; slot++) {
+			uint64_t lr = state->loaded_lr_el2[slot];
+			uint32_t irq = gicv3_lr_vintid(lr);
+
+			if ((lr & ICH_LR_EL2_STATE_MASK) != 0U && irq >= first &&
+			    irq - first < count) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool gicd_write_without_sync(const struct gicv3_state *state, uint32_t offset,
+				    size_t size)
+{
+	size_t index;
+
+	if (state->sync_owner >= 0) {
+		return false;
+	}
+	/* Setting enable bits cannot retract an interrupt already in a live LR. */
+	if (gicd_private_bank_reg(offset, size) ||
+	    gicd_spi_word(offset, GIC_DIST_IGROUPR, size, &index) ||
+	    gicd_spi_word(offset, GIC_DIST_IGROUPMODR, size, &index) ||
+	    gicd_spi_word(offset, GIC_DIST_ISENABLER, size, &index)) {
+		return true;
+	}
+	if (gicd_spi_config_word(offset, size, &index)) {
+		return !resident_lr_in_range(state, (uint32_t)index * GIC_NUM_CFG_PER_REG,
+					     GIC_NUM_CFG_PER_REG);
+	}
+	if (offset >= GIC_DIST_IPRIORITYR + GICV3_VIRT_SPI_BASE &&
+	    offset + size <= GIC_DIST_IPRIORITYR + GICV3_VIRT_MAX_INTID) {
+		return !resident_lr_in_range(state, offset - GIC_DIST_IPRIORITYR, size);
+	}
+	return false;
+}
+
+static bool gicd_mmio_write(struct gicv3_virt_state *gic, uint32_t offset, size_t size,
+			    uint64_t value, bool without_sync)
 {
 	struct gicv3_state *state;
 	k_spinlock_key_t key;
@@ -252,6 +299,10 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 
 	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
+	if (without_sync && !gicd_write_without_sync(state, offset, size)) {
+		handled = false;
+		goto out;
+	}
 	if ((offset == GIC_DIST_CTLR) && (size == sizeof(uint32_t))) {
 		/*
 		 * A live LR on a resident vCPU cannot be retracted, so
@@ -398,7 +449,7 @@ bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 		 * spi_init_priority so a Guest cannot preempt Host ISRs.
 		 */
 	} else if (gicd_spi_config_word(offset, size, &index)) {
-		if (gicv3_any_resident(state)) {
+		if (!without_sync && gicv3_any_resident(state)) {
 			handled = false;
 			goto out;
 		}
@@ -462,6 +513,18 @@ out:
 	k_spin_unlock(&state->lock, key);
 
 	return handled;
+}
+
+bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic, uint32_t offset, size_t size,
+				uint64_t value)
+{
+	return gicd_mmio_write(gic, offset, size, value, false);
+}
+
+bool gicv3_virt_gicd_mmio_try_write(struct gicv3_virt_state *gic, uint32_t offset, size_t size,
+				    uint64_t value)
+{
+	return gicd_mmio_write(gic, offset, size, value, true);
 }
 
 static bool typer_read(uint64_t typer, uint32_t offset, size_t size,

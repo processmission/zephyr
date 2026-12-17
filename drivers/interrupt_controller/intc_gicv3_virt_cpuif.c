@@ -404,10 +404,17 @@ static void write_guest(const struct gicv3_cpu_state *cpu, uint64_t host_sre_el2
 		ap0r_write(index, state->ich_ap0r_el2[index]);
 		ap1r_write(index, state->ich_ap1r_el2[index]);
 	}
+}
+
+static void write_guest_lrs(struct gicv3_cpu_state *cpu)
+{
+	struct gicv3_cpuif_state *state = &cpu->cpuif;
+
 	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
 		uint64_t lr = state->ich_lr_el2[index];
 		uint32_t irq = gicv3_lr_vintid(lr);
 
+		state->loaded_lr_el2[index] = lr;
 		/*
 		 * A pending edge SGI needs no maintenance exit on EOI unless
 		 * another interrupt is waiting for a free list register. Restore
@@ -1480,10 +1487,9 @@ int gicv3_virt_cpuif_load(
 	host_state->lr_count = pe->caps.lr_count;
 	host_state->apr_count = pe->caps.apr_count;
 	read_host(host_state);
-	memcpy(state->loaded_lr_el2, state->ich_lr_el2,
-	       sizeof(state->loaded_lr_el2));
 	pe_maintenance_enable(state->maintenance_irq);
 	write_guest(gicv3_cpu_data(gic_state, cpu), host_state->icc_sre_el2);
+	write_guest_lrs(gicv3_cpu_data(gic_state, cpu));
 	state->resident_mpidr = mpidr;
 	state->host_cookie = host_cookie_encode(host);
 	state->resident = true;
@@ -1506,17 +1512,17 @@ static void irq_set_pending(struct gicv3_state *gic, uint32_t cpu,
 	}
 }
 
-int gicv3_virt_cpuif_save_released(
-	struct gicv3_virt_state *gic, uint32_t cpu,
-	const struct gicv3_virt_cpuif_host_state *host,
-	uint32_t *cleared_ppis, uint64_t *released_spis)
+static void reconcile_lrs(struct gicv3_state *gic_state, uint32_t cpu,
+			  uint32_t *cleared_ppis, uint64_t *released_spis);
+
+static int cpuif_update(struct gicv3_virt_state *gic, uint32_t cpu,
+			const struct gicv3_virt_cpuif_host_state *host,
+			uint32_t *cleared_ppis, uint64_t *released_spis, bool refill)
 {
 	const struct gicv3_host_state *host_state;
 	struct gicv3_state *gic_state;
 	struct gicv3_cpuif_state *state;
 	k_spinlock_key_t key;
-	uint32_t cleared = 0U;
-	uint64_t released = 0ULL;
 
 	if (released_spis != NULL) {
 		*released_spis = 0ULL;
@@ -1540,7 +1546,19 @@ int gicv3_virt_cpuif_save_released(
 		return -EINVAL;
 	}
 
+	if (refill && gic_state->sync_owner >= 0) {
+		k_spin_unlock(&gic_state->lock, key);
+		return -EAGAIN;
+	}
 	read_guest(state);
+	if (refill) {
+		/* Keep the PE claim, VMCR and active priorities in place. */
+		reconcile_lrs(gic_state, cpu, cleared_ppis, released_spis);
+		inject_pending(gic_state, cpu);
+		write_guest_lrs(gicv3_cpu_data(gic_state, cpu));
+		k_spin_unlock(&gic_state->lock, key);
+		return 0;
+	}
 	/*
 	 * The live list registers now belong to the Host again.  Retire the
 	 * residency before restore_host() overwrites them so the completion
@@ -1551,6 +1569,19 @@ int gicv3_virt_cpuif_save_released(
 	state->resident_mpidr = 0ULL;
 	cpuif_release_resident(state);
 	restore_host(host_state);
+	reconcile_lrs(gic_state, cpu, cleared_ppis, released_spis);
+	state->host_cookie = 0U;
+	k_spin_unlock(&gic_state->lock, key);
+	return 0;
+}
+
+static void reconcile_lrs(struct gicv3_state *gic_state, uint32_t cpu,
+			  uint32_t *cleared_ppis, uint64_t *released_spis)
+{
+	struct gicv3_cpuif_state *state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
+	uint32_t cleared = 0U;
+	uint64_t released = 0ULL;
+
 	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
 		uint64_t loaded = state->loaded_lr_el2[index];
 		uint64_t current = state->ich_lr_el2[index];
@@ -1662,17 +1693,28 @@ int gicv3_virt_cpuif_save_released(
 		}
 	}
 
-	state->host_cookie = 0U;
 	state->cancelled_ppis = 0U;
 	if (released_spis != NULL) {
 		*released_spis = released;
 	}
-	k_spin_unlock(&gic_state->lock, key);
-
 	if (cleared_ppis != NULL) {
 		*cleared_ppis = cleared;
 	}
-	return 0;
+}
+
+int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
+				     const struct gicv3_virt_cpuif_host_state *host,
+				     uint64_t *released_spis)
+{
+	return cpuif_update(gic, cpu, host, NULL, released_spis, true);
+}
+
+int gicv3_virt_cpuif_save_released(
+	struct gicv3_virt_state *gic, uint32_t cpu,
+	const struct gicv3_virt_cpuif_host_state *host,
+	uint32_t *cleared_ppis, uint64_t *released_spis)
+{
+	return cpuif_update(gic, cpu, host, cleared_ppis, released_spis, false);
 }
 
 int gicv3_virt_cpuif_save(
