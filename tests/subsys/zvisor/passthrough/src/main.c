@@ -16,8 +16,8 @@
 
 #include "guest_layout.h"
 #include "vcpu_thread.h"
-#include "zvisor/arm64.h"
-#include "zvisor/virq.h"
+#include "arch/arm64/arm64.h"
+#include "arch/arm64/virq.h"
 #include "zvisor_priv.h"
 
 #define PL031_INTID      34U

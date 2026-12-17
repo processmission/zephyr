@@ -35,7 +35,6 @@
 #include <zephyr/zvisor_generated.h>
 #include "arm64.h"
 #include "virq.h"
-#include "vtimer.h"
 
 LOG_MODULE_REGISTER(zvisor_arm64, CONFIG_ZVISOR_ARM64_LOG_LEVEL);
 

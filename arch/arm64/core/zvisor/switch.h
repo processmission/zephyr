@@ -108,6 +108,26 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 int arm64_gic_sysreg_handle(struct arm64_vcpu_context *ctx,
 			    const struct arm64_vcpu_gic *gic);
 
+/**
+ * @brief Emulate a trapped AArch64 EL1 system register access.
+ *
+ * Handles trapped ID registers, debug register resets, and GICv3 SGI
+ * generation registers. Advances @p ctx->pc on success.
+ *
+ * @param[in,out] ctx Captured vCPU context from the latest exit.
+ * @param gic Optional virtual GIC CPU interface binding, or NULL.
+ * @param[out] wake_cpus Optional bitmask of target vCPUs to wake on SGI writes;
+ *             always cleared to 0 when non-NULL.
+ *
+ * @retval 0 The trapped system register access was emulated.
+ * @retval -EINVAL @p ctx is NULL.
+ * @retval -ENOTSUP The exit is not a supported system register trap.
+ * @retval -ERANGE Guest PC cannot advance without overflowing.
+ */
+int zvisor_arm64_sysreg_handle(struct arm64_vcpu_context *ctx,
+			       const struct arm64_vcpu_gic *gic,
+			       uint64_t *wake_cpus);
+
 /** @endcond */
 
 #endif /* CONFIG_ARM64_VCPU */

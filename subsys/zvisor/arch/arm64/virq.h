@@ -8,8 +8,8 @@
  * @brief Internal ARM64 physical IRQ routing and vGIC delivery control.
  */
 
-#ifndef ZEPHYR_ARCH_ARM64_CORE_ZVISOR_VIRQ_H_
-#define ZEPHYR_ARCH_ARM64_CORE_ZVISOR_VIRQ_H_
+#ifndef ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_VIRQ_H_
+#define ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_VIRQ_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -225,4 +225,4 @@ void zvisor_vgic_release(const struct zvisor_vm *vm);
 }
 #endif
 
-#endif /* ZEPHYR_ARCH_ARM64_CORE_ZVISOR_VIRQ_H_ */
+#endif /* ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_VIRQ_H_ */

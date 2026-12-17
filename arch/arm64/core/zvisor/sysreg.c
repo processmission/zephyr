@@ -12,7 +12,7 @@
 #include <zephyr/arch/arm64/lib_helpers.h>
 #include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
 
-#include "arm64.h"
+#include "switch.h"
 
 #define ARM64_SYSREG_KEY(op0, op1, crn, crm, op2) \
 	(((uint32_t)(op0) << 14U) | ((uint32_t)(op1) << 11U) | \
