@@ -132,8 +132,9 @@ int zvisor_arch_cpu_phys_to_logical(uint64_t phys, unsigned int *cpu);
  * thread spinlock and may be in interrupt context.
  *
  * @param cpu Logical Host CPU index.
+ * @param reschedule Require Host scheduler dispatch for a thread control request.
  */
-void zvisor_arch_cpu_kick(unsigned int cpu);
+void zvisor_arch_cpu_kick(unsigned int cpu, bool reschedule);
 
 /** Select the online CPU that maintains Host time before starting any vCPU. */
 void zvisor_arch_timer_cpu_set(unsigned int cpu);

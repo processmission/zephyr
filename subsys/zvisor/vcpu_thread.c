@@ -640,7 +640,7 @@ bool zvisor_arch_vcpu_ipi_clear(const struct zvisor_vcpu *vcpu)
 	       k_event_clear(&thread->events, (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE) != 0U;
 }
 
-static void thread_signal_locked(struct zvisor_vcpu_thread *thread)
+static void thread_signal_locked(struct zvisor_vcpu_thread *thread, bool reschedule)
 {
 	const struct zvisor_vcpu *owner;
 
@@ -652,7 +652,7 @@ static void thread_signal_locked(struct zvisor_vcpu_thread *thread)
 		return;
 	}
 	(void)k_event_post(&thread->events, (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE);
-	zvisor_arch_cpu_kick(owner->data->lcpu);
+	zvisor_arch_cpu_kick(owner->data->lcpu, reschedule);
 }
 
 void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread)
@@ -663,7 +663,7 @@ void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread)
 		return;
 	}
 	key = k_spin_lock(&thread_lock);
-	thread_signal_locked(thread);
+	thread_signal_locked(thread, true);
 	k_spin_unlock(&thread_lock, key);
 }
 
@@ -877,7 +877,7 @@ void zvisor_vcpu_wake(const struct zvisor_vcpu *vcpu)
 	}
 	key = k_spin_lock(&thread_lock);
 	thread = thread_lookup_locked(vcpu);
-	thread_signal_locked(thread);
+	thread_signal_locked(thread, false);
 	k_spin_unlock(&thread_lock, key);
 }
 

@@ -267,6 +267,12 @@ static int gic_mmio_write(void *instance, const struct zvisor_vcpu *vcpu,
 	if (!zvisor_vm_operation_begin(vm)) {
 		return -ECANCELED;
 	}
+	if (reg_index == 0U &&
+	    gicv3_virt_gicd_mmio_try_write(&arch->vgic.state, (uint32_t)offset, width, value)) {
+		zvisor_vm_operation_end(vm);
+		zvisor_vm_wake(vm);
+		return 0;
+	}
 	ret = gic_sync(arch, vcpu, &cpu);
 	if (ret != 0) {
 		zvisor_vm_operation_end(vm);
