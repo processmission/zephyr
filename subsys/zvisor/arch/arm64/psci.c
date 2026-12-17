@@ -129,6 +129,35 @@ static int32_t affinity_info(const struct zvisor_vm *vm, uint64_t affinity, uint
 	return ctx.result;
 }
 
+bool zvisor_arm64_psci_query(struct arm64_vcpu_context *ctx)
+{
+	uint32_t function = (uint32_t)ctx->regs[0];
+
+	if ((GET_ESR_ISS(ctx->exit.esr) & 0xffffULL) == 0ULL) {
+		switch (function) {
+		case PSCI_FN_VERSION:
+		case PSCI_FN_MIGRATE_TYPE:
+			/* PSCI 0.2, no resident Trusted OS. */
+			ctx->regs[0] = 2U;
+			return true;
+		case PSCI_FN_CPU_ON32:
+		case PSCI_FN_CPU_ON64:
+		case PSCI_FN_CPU_OFF:
+		case PSCI_FN_AFFINITY32:
+		case PSCI_FN_AFFINITY64:
+		case PSCI_FN_CPU_SUSPEND32:
+		case PSCI_FN_CPU_SUSPEND64:
+		case PSCI_FN_SYSTEM_OFF:
+		case PSCI_FN_SYSTEM_RESET:
+			return false;
+		default:
+			break;
+		}
+	}
+	ctx->regs[0] = (uint64_t)PSCI_NOT_SUPPORTED;
+	return true;
+}
+
 int zvisor_arm64_psci_handle(const struct zvisor_vcpu *vcpu,
 			     enum zvisor_exit_reason *reason)
 {
@@ -147,18 +176,15 @@ int zvisor_arm64_psci_handle(const struct zvisor_vcpu *vcpu,
 		}
 		ctx->pc += sizeof(uint32_t);
 	}
+	if (zvisor_arm64_psci_query(ctx)) {
+		return 0;
+	}
 	if ((function & BIT(30)) == 0U) {
 		arg1 = (uint64_t)(uint32_t)arg1;
 		arg2 = (uint64_t)(uint32_t)arg2;
 		arg3 = (uint64_t)(uint32_t)arg3;
 	}
-	if ((GET_ESR_ISS(ctx->exit.esr) & 0xffffULL) != 0ULL) {
-		goto out;
-	}
 	switch (function) {
-	case PSCI_FN_VERSION:
-		result = 2; /* PSCI 0.2 CPU lifecycle operations. */
-		break;
 	case PSCI_FN_CPU_ON32:
 	case PSCI_FN_CPU_ON64:
 		result = cpu_on(vm, arg1, arg2, arg3);
@@ -196,9 +222,6 @@ int zvisor_arm64_psci_handle(const struct zvisor_vcpu *vcpu,
 			return 1;
 		}
 		break;
-	case PSCI_FN_MIGRATE_TYPE:
-		result = 2; /* No resident Trusted OS. */
-		break;
 	case PSCI_FN_SYSTEM_OFF:
 		LOG_DBG("vm%u vcpu%" PRIu64 " pcpu%u: PSCI SYSTEM_OFF", vm->config->id,
 			ctx->vmpidr, ctx->lcpu);
@@ -212,7 +235,6 @@ int zvisor_arm64_psci_handle(const struct zvisor_vcpu *vcpu,
 	default:
 		break;
 	}
-out:
 	ctx->regs[0] = (uint64_t)(int64_t)result;
 	return 0;
 }

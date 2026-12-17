@@ -12,6 +12,8 @@
  *
  *   b  poll the emulated GICD without WFI until 's' arrives; counts busy
  *   e  wait in a WFE loop until a command arrives, then echo it; counts wfe
+ *   g  deliver SGI 1 locally, then exchange it with the secondary vCPU
+ *   v  verify register state across repeated HVC, system register and GIC reads
  *   i  compute forever with no exit of its own; counts spin
  *   a  report secondary AFFINITY_INFO as a PSCI result
  *   n  start a secondary that waits; reports the PSCI result
@@ -78,6 +80,10 @@ command:
 	b.eq busy_mode
 	cmp w2, #'e'
 	b.eq wfe_mode
+	cmp w2, #'g'
+	b.eq sgi_mode
+	cmp w2, #'v'
+	b.eq register_mode
 	cmp w2, #'i'
 	b.eq spin_mode
 	cmp w2, #'a'
@@ -196,6 +202,105 @@ system_reset_mode:
 	ldr w0, =PSCI_SYSTEM_RESET
 	hvc #0
 	b unexpected_return
+
+register_mode:
+	mov x0, #(3 << 20)
+	msr cpacr_el1, x0
+	isb
+	mov x5, #GUEST_GICD
+	mov x6, #0x080a0000
+	mov x7, #32
+1:
+	msr sp_el0, x7
+	msr tpidr_el1, x7
+	fmov d0, x7
+	mov w0, #0x84000000
+	hvc #0
+	cmp x0, #2
+	b.ne unexpected_return
+	mov x0, #-1
+	hvc #0
+	cmn x0, #1
+	b.ne unexpected_return
+	mrs x0, id_aa64pfr0_el1
+	and x0, x0, #0xff
+	cmp x0, #0x11
+	b.ne unexpected_return
+	ldr w0, [x5, #8]
+	ldr w1, [x6, #4]
+	cbz w0, unexpected_return
+	cmp w0, w1
+	b.ne unexpected_return
+	mrs x0, sp_el0
+	mrs x1, tpidr_el1
+	fmov x2, d0
+	cmp x0, x7
+	ccmp x1, x7, #0, eq
+	ccmp x2, x7, #0, eq
+	b.ne unexpected_return
+	subs x7, x7, #1
+	b.ne 1b
+	count GUEST_ECHOES, w2
+	b wfi_mode
+
+sgi_enable:
+	mov w6, #2
+	str w6, [x5, #GICR_ISENABLER0]
+	dsb sy
+	mov x0, #0xff
+	msr ICC_PMR_EL1, x0
+	mov x0, #1
+	msr ICC_IGRPEN1_EL1, x0
+	isb
+	ret
+
+/* Poll IAR with IRQs masked. No WFI or unrelated trap can force a refill. */
+sgi_receive:
+	mrs x0, ICC_IAR1_EL1
+	cmp x0, #1023
+	b.eq sgi_receive
+	cmp x0, #1
+	b.ne unexpected_return
+	msr ICC_EOIR1_EL1, x0
+	isb
+	ret
+
+sgi_mode:
+	mov x5, #GUEST_GICD
+	mov w6, #2
+	str w6, [x5]
+	mov x5, #GUEST_GICR_SGI
+	bl sgi_enable
+	ldr x6, =0x01000001
+	msr ICC_SGI1R_EL1, x6
+	bl sgi_receive
+	ldr w0, =PSCI_CPU_ON
+	mov x1, #1
+	adr x2, sgi_secondary
+	mov x3, #1
+	hvc #0
+	cbnz x0, unexpected_return
+	ldr x6, =0x01000002
+	mov x7, #32
+1:
+	bl sgi_receive
+	msr ICC_SGI1R_EL1, x6
+	subs x7, x7, #1
+	b.ne 1b
+	b wfi_mode
+
+sgi_secondary:
+	mov x19, #GUEST_MAILBOX
+	mov x5, #(GUEST_GICR_SGI + 0x20000)
+	bl sgi_enable
+	ldr x6, =0x01000001
+	mov x7, #32
+1:
+	msr ICC_SGI1R_EL1, x6
+	bl sgi_receive
+	subs x7, x7, #1
+	b.ne 1b
+	b secondary_off
 
 suspend_mode:
 	/* Enable GICD_CTLR.EnableGrp1NS. */

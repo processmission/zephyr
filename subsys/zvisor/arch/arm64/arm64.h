@@ -169,12 +169,17 @@ bool zvisor_arm64_irq_enter(uint32_t irq_id);
  * Updates the target Guest register on read and advances Guest PC when handled.
  *
  * @param vcpu vCPU that took the Stage-2 data abort.
+ * @param resident Only attempt GIC reads that can use the live CPU interface.
  *
  * @retval ZVISOR_ARM64_MMIO_HANDLED Trapped MMIO access completed.
  * @retval ZVISOR_ARM64_MMIO_SKIPPED Exit is not a valid emulated MMIO trap.
  * @retval ZVISOR_ARM64_MMIO_FAILED Target virtual device failed the access.
  */
-enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu);
+enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu,
+						       bool resident);
+
+/** Complete a stateless PSCI call, or return false to defer it until after put. */
+bool zvisor_arm64_psci_query(struct arm64_vcpu_context *ctx);
 
 /**
  * @brief Decode an unhandled ARM64 Guest exit into a portable exit reason.

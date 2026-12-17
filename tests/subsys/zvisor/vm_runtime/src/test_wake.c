@@ -133,6 +133,28 @@ ZTEST(zvisor_vcpu_wake, test_local_wake_cycles)
 	}
 }
 
+ZTEST(zvisor_vcpu_wake, test_registers_survive_repeated_exits)
+{
+	vm_start_guest();
+	wait_for_boot();
+	send_command('v');
+	zvisor_vcpu_wake(test_vcpu);
+	zassert_true(WAIT_FOR(guest_status(GUEST_ECHOES) == 1U, WAIT_US, k_msleep(1)),
+		     "Guest register check did not complete");
+	zassert_equal(guest_status(GUEST_UNEXPECTED), 0U);
+}
+
+ZTEST(zvisor_vcpu_wake, test_guest_sgi_round_trips)
+{
+	vm_start_guest();
+	wait_for_boot();
+	send_command('g');
+	zvisor_vcpu_wake(test_vcpu);
+	zassert_true(WAIT_FOR(guest_status(GUEST_SECONDARY) == 1U, WAIT_US, k_msleep(1)),
+		     "Guest did not complete the SGI exchange");
+	zassert_equal(guest_status(GUEST_UNEXPECTED), 0U);
+}
+
 ZTEST(zvisor_vcpu_wake, test_busy_guest_acknowledges_ipi)
 {
 	uint32_t waits;

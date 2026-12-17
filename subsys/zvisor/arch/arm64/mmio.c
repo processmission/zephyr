@@ -9,6 +9,7 @@
 #include <zephyr/arch/arm64/esr.h>
 #include <zephyr/sys/util.h>
 
+#include <zephyr/zvisor/internal/vaddr.h>
 #include <zephyr/zvisor/internal/vdev.h>
 #include <zephyr/zvisor/internal/vm.h>
 #include "arm64.h"
@@ -27,14 +28,48 @@ static uint64_t arm64_mmio_load_value(uint64_t value, size_t width, uint32_t iss
 		(uint64_t)(uint32_t)value : value;
 }
 
-enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu)
+static bool gic_read(struct zvisor_vm_arch *arch, uint32_t reg_index, uint32_t offset,
+		     size_t width, uint64_t *value)
+{
+	if (reg_index == 0U) {
+		return gicv3_virt_gicd_mmio_read(&arch->vgic.state, offset, width, value);
+	}
+	return reg_index == 1U &&
+	       gicv3_virt_gicr_mmio_read(&arch->vgic.state, offset, width, value);
+}
+
+static bool resident_gic_read(struct zvisor_mmio_access *access)
+{
+	const struct zvisor_vm *vm = access->vcpu->vm;
+	const struct zvisor_vaddr_region *region;
+	const struct zvisor_vdev_window *window;
+	uint64_t offset;
+
+	if (access->write ||
+	    zvisor_vaddr_lookup(vm->config->vaddr, access->gpa, &region, &offset) != 0) {
+		return false;
+	}
+	window = region->vdev_window;
+	if (region->type != ZVISOR_REGION_MMIO_EMULATED || window == NULL ||
+	    (region->guest.perm & ZVISOR_REGION_PERM_READ) == 0U ||
+	    access->width > region->guest.size - offset || offset > UINT32_MAX ||
+	    zvisor_vdev_api(window->vdev) != &zvisor_arm64_gicv3_api) {
+		return false;
+	}
+
+	/* The driver rejects pending/active reads while any interface is live. */
+	return gic_read(zvisor_arm64_vm_arch(vm), window->reg_index, (uint32_t)offset,
+			access->width, &access->value);
+}
+
+enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu,
+						       bool resident)
 {
 	struct arm64_vcpu_context *ctx = &zvisor_arm64_vcpu_arch(vcpu)->ctx;
 	struct zvisor_mmio_access access;
 	uint32_t iss;
 	uint32_t dfsc;
 	uint32_t reg;
-	int ret;
 
 	if (ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
 	    GET_ESR_EC(ctx->exit.esr) != ARM64_ESR_EC_DABT_LOWER) {
@@ -69,12 +104,19 @@ enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu 
 			 ctx->regs[reg],
 	};
 
-	ret = zvisor_mmio_dispatch(vcpu->vm, &access);
-	if (ret == -ENOENT || ret == -EACCES) {
-		return ZVISOR_ARM64_MMIO_SKIPPED;
-	}
-	if (ret != 0) {
-		return ZVISOR_ARM64_MMIO_FAILED;
+	if (resident) {
+		if (!resident_gic_read(&access)) {
+			return ZVISOR_ARM64_MMIO_SKIPPED;
+		}
+	} else {
+		int ret = zvisor_mmio_dispatch(vcpu->vm, &access);
+
+		if (ret == -ENOENT || ret == -EACCES) {
+			return ZVISOR_ARM64_MMIO_SKIPPED;
+		}
+		if (ret != 0) {
+			return ZVISOR_ARM64_MMIO_FAILED;
+		}
 	}
 
 	if (!access.write && ((size_t)reg < ARRAY_SIZE(ctx->regs))) {
@@ -202,15 +244,7 @@ static int gic_mmio_read(void *instance, const struct zvisor_vcpu *vcpu,
 		zvisor_vm_operation_end(vm);
 		return ret;
 	}
-	if (reg_index == 0U) {
-		handled = gicv3_virt_gicd_mmio_read(
-			&arch->vgic.state, (uint32_t)offset, width, value);
-	} else if (reg_index == 1U) {
-		handled = gicv3_virt_gicr_mmio_read(
-			&arch->vgic.state, (uint32_t)offset, width, value);
-	} else {
-		handled = false;
-	}
+	handled = gic_read(arch, reg_index, (uint32_t)offset, width, value);
 	gic_sync_release(arch, cpu);
 	zvisor_vm_operation_end(vm);
 	return handled ? 0 : -ENOTSUP;
