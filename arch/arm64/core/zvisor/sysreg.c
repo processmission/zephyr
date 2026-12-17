@@ -138,10 +138,7 @@ int arm64_gic_sysreg_handle(struct arm64_vcpu_context *ctx,
 		return -ERANGE;
 	}
 	value = ((size_t)trap.rt < ARRAY_SIZE(ctx->regs)) ? ctx->regs[trap.rt] : 0ULL;
-	ret = trap.read ? gicv3_virt_sysreg_read(gic->state, gic->cpu, reg,
-						 &value) :
-			  gicv3_virt_sysreg_write(gic->state, gic->cpu, reg,
-						  value);
+	ret = gicv3_virt_sysreg_trap(gic->state, gic->cpu, reg, trap.read, &value);
 	if (ret != 0) {
 		return ret;
 	}

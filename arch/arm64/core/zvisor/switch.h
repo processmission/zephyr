@@ -40,6 +40,33 @@ struct arm64_vcpu_gic_exit {
 	uint64_t released_spis;
 };
 
+struct arm64_el2_host_state {
+	uint64_t hcr;
+	uint64_t vtcr;
+	uint64_t vttbr;
+	uint64_t cptr;
+	uint64_t mdcr;
+	uint64_t cntvoff;
+	uint64_t cnthctl;
+	uint64_t cnthp_ctl;
+	uint64_t vmpidr;
+	uint64_t vpidr;
+};
+
+/** Host state held with local exceptions masked from load through put. */
+struct arm64_vcpu_session {
+	struct arm64_el2_host_state host;
+	struct gicv3_virt_cpuif_host_state *host_gic;
+	uint64_t host_icc_sre;
+	uint64_t host_ich_hcr;
+	uint64_t host_tpidr_el0;
+	uint64_t host_tpidr_el1;
+	uint64_t host_tpidrro_el0;
+	uint64_t host_sp_el0;
+	uint64_t guest_cptr;
+	unsigned int lock_key;
+};
+
 /**
  * Initialize or reset an AArch64 vCPU context.
  *
@@ -57,6 +84,25 @@ int arm64_vcpu_init(struct arm64_vcpu_context *ctx,
 		    const struct arm64_stage2 *stage2,
 		    unsigned int lcpu, uint64_t vmpidr,
 		    uint64_t entry_gpa);
+
+/**
+ * Load the Guest translation, timer and optional GIC state on the assigned CPU.
+ * On success, the caller must not block or unmask exceptions until a matching
+ * arm64_vcpu_put() with the same context and binding. Errors are as for entry.
+ */
+int arm64_vcpu_load(struct arm64_vcpu_session *session, struct arm64_vcpu_context *ctx,
+		    const struct arm64_vcpu_gic *gic);
+
+/**
+ * Run to one exit. Only the exit record, PC, PSTATE, general registers and
+ * thread pointers are current in memory. Other Guest state remains live.
+ * Returns zero on exit or -EINVAL for an invalid Guest PSTATE.
+ */
+int arm64_vcpu_run_once(struct arm64_vcpu_session *session, struct arm64_vcpu_context *ctx);
+
+/** Save live Guest state, report GIC releases and restore Host exception masks. */
+int arm64_vcpu_put(struct arm64_vcpu_session *session, struct arm64_vcpu_context *ctx,
+		   const struct arm64_vcpu_gic *gic, struct arm64_vcpu_gic_exit *gic_exit);
 
 /**
  * Run one AArch64 EL1 vCPU until the first hardware exit.
