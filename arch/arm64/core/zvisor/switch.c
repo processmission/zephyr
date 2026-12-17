@@ -29,13 +29,6 @@ struct el2_host_state {
 	uint64_t cnthp_ctl;
 	uint64_t vmpidr;
 	uint64_t vpidr;
-	uint64_t icc_sre;
-	uint64_t ich_hcr;
-};
-
-struct timer_state {
-	uint64_t cntv_ctl;
-	uint64_t cntv_cval;
 };
 
 /*
@@ -124,8 +117,6 @@ static void el2_state_save(struct el2_host_state *state)
 	state->cnthp_ctl = read_cnthp_ctl_el2();
 	state->vmpidr = read_vmpidr_el2();
 	state->vpidr = read_sysreg(vpidr_el2);
-	state->icc_sre = read_sysreg(ICC_SRE_EL2);
-	state->ich_hcr = read_sysreg(ICH_HCR_EL2);
 }
 
 static void el2_state_restore(const struct el2_host_state *state)
@@ -142,23 +133,7 @@ static void el2_state_restore(const struct el2_host_state *state)
 	write_cnthp_ctl_el2(state->cnthp_ctl);
 	write_vmpidr_el2(state->vmpidr);
 	write_sysreg(state->vpidr, vpidr_el2);
-	write_sysreg(state->icc_sre, ICC_SRE_EL2);
-	write_sysreg(state->ich_hcr, ICH_HCR_EL2);
 	barrier_dsync_fence_full();
-	barrier_isync_fence_full();
-}
-
-static void timer_state_save(struct timer_state *state)
-{
-	state->cntv_ctl = read_cntv_ctl_el0();
-	state->cntv_cval = read_cntv_cval_el0();
-}
-
-static void timer_state_restore(const struct timer_state *state)
-{
-	write_cntv_ctl_el0(0U);
-	write_cntv_cval_el0(state->cntv_cval);
-	write_cntv_ctl_el0(state->cntv_ctl);
 	barrier_isync_fence_full();
 }
 
@@ -167,17 +142,21 @@ static void guest_timer_save(struct arm64_vcpu_context *ctx)
 	ctx->vtimer.cntv_ctl = read_cntv_ctl_el0();
 	ctx->vtimer.cntv_cval = read_cntv_cval_el0();
 	ctx->vtimer.cntvoff = read_cntvoff_el2();
+	/*
+	 * The EL2 Host uses the hypervisor physical timer and connects no ISR
+	 * to the virtual timer PPI, so disarm the virtual timer before
+	 * unmasking Host interrupts.
+	 */
+	write_cntv_ctl_el0(0U);
 }
 
 static void guest_timer_restore(const struct arm64_vcpu_context *ctx)
 {
-	const struct timer_state state = {
-		.cntv_ctl = ctx->vtimer.cntv_ctl,
-		.cntv_cval = ctx->vtimer.cntv_cval,
-	};
-
+	write_cntv_ctl_el0(0U);
 	write_cntvoff_el2(ctx->vtimer.cntvoff);
-	timer_state_restore(&state);
+	write_cntv_cval_el0(ctx->vtimer.cntv_cval);
+	write_cntv_ctl_el0(ctx->vtimer.cntv_ctl);
+	barrier_isync_fence_full();
 }
 
 static void el1_state_save(struct arm64_el1_sysregs *state)
@@ -206,11 +185,6 @@ static void el1_state_save(struct arm64_el1_sysregs *state)
 
 static void el1_state_restore(const struct arm64_el1_sysregs *state)
 {
-	uint64_t sctlr_disabled = state->sctlr_el1 &
-				  ~(SCTLR_M_BIT | SCTLR_C_BIT | SCTLR_I_BIT);
-
-	write_sctlr_el1(sctlr_disabled);
-	barrier_isync_fence_full();
 	write_tcr_el1(state->tcr_el1);
 	write_ttbr0_el1(state->ttbr0_el1);
 	write_sysreg(state->ttbr1_el1, ttbr1_el1);
@@ -230,15 +204,14 @@ static void el1_state_restore(const struct arm64_el1_sysregs *state)
 	write_sysreg(state->afsr1_el1, afsr1_el1);
 	write_par_el1(state->par_el1);
 	write_sysreg(state->cntkctl_el1, cntkctl_el1);
-	barrier_dsync_fence_full();
 	write_sctlr_el1(state->sctlr_el1);
 	barrier_isync_fence_full();
 }
 
 static void guest_el2_activate(const struct arm64_vcpu_context *ctx,
-			       const struct arm64_vcpu_gic *gic,
 			       struct el2_host_state *host,
 			       uint64_t vtcr, uint64_t vttbr,
+			       bool has_gic, uint64_t host_icc_sre,
 			       bool sve_implemented)
 {
 	uint64_t guest_cptr = host->cptr;
@@ -291,9 +264,9 @@ static void guest_el2_activate(const struct arm64_vcpu_context *ctx,
 	}
 	write_vmpidr_el2(ctx->vmpidr);
 	write_sysreg(midr, vpidr_el2);
-	if (gic == NULL || gic->state == NULL) {
+	if (!has_gic) {
 		/* Trap every EL1 ICC system register without a virtual GIC. */
-		write_sysreg(host->icc_sre & ~ICC_SRE_ELx_EN_BIT,
+		write_sysreg(host_icc_sre & ~ICC_SRE_ELx_EN_BIT,
 			     ICC_SRE_EL2);
 		write_sysreg(ICH_HCR_EL2_TC_BIT | ICH_HCR_EL2_TALL0_BIT |
 			     ICH_HCR_EL2_TALL1_BIT, ICH_HCR_EL2);
@@ -341,16 +314,16 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 	static struct gicv3_virt_cpuif_host_state arm64_host_gic[CONFIG_MP_MAX_NUM_CPUS];
 	struct arm64_vcpu_cpu_caps *caps;
 	struct el2_host_state host_el2;
-	struct arm64_el1_sysregs host_el1;
-	struct timer_state host_timer;
 	struct z_arm64_fp_context host_fp;
 	struct gicv3_virt_cpuif_host_state *host_gic;
 	unsigned int lock_key;
 	bool has_gic = (gic != NULL && gic->state != NULL);
-	bool gic_loaded = false;
-	bool host_el1_restored = false;
-	uint32_t cleared_ppis = 0U;
-	uint64_t released_spis = 0U;
+	uint64_t host_icc_sre = 0U;
+	uint64_t host_ich_hcr = 0U;
+	uint64_t host_tpidr_el0;
+	uint64_t host_tpidr_el1;
+	uint64_t host_tpidrro_el0;
+	uint64_t host_sp_el0;
 	uint64_t guest_tpidr_el0;
 	uint64_t guest_tpidr_el1;
 	uint64_t guest_tpidrro;
@@ -405,8 +378,6 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 		return -ENOTSUP;
 	}
 	host_gic = &arm64_host_gic[ctx->lcpu];
-	gic_loaded = false;
-	host_el1_restored = false;
 	/*
 	 * arch_irq_lock() masked IRQs and arch_irq_unlock() restores the full
 	 * DAIF value it captured, so one DAIFSet masks all four exception
@@ -416,25 +387,26 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 			 :: "i" (DAIFSET_DBG_BIT | DAIFSET_ABT_BIT |
 				  DAIFSET_IRQ_BIT | DAIFSET_FIQ_BIT) : "memory");
 
-	el2_state_save(&host_el2);
-	el1_state_save(&host_el1);
-	host_el1.tpidr_el0 = read_sysreg(tpidr_el0);
-	host_el1.tpidr_el1 = read_sysreg(tpidr_el1);
-	host_el1.tpidrro_el0 = read_tpidrro_el0();
-	timer_state_save(&host_timer);
-
 	if (has_gic) {
 		ret = gicv3_virt_cpuif_load(gic->state, gic->cpu, host_gic);
 		if (ret != 0) {
-			goto restore_host;
+			arch_irq_unlock(lock_key);
+			return ret;
 		}
-		gic_loaded = true;
+	} else {
+		host_icc_sre = read_sysreg(ICC_SRE_EL2);
+		host_ich_hcr = read_sysreg(ICH_HCR_EL2);
 	}
 
-	guest_el2_activate(ctx, gic, &host_el2, vtcr, vttbr,
+	el2_state_save(&host_el2);
+	guest_el2_activate(ctx, &host_el2, vtcr, vttbr, has_gic, host_icc_sre,
 			   caps->sve_implemented);
+	host_sp_el0 = read_sp_el0();
 	el1_state_restore(&ctx->el1);
 	guest_timer_restore(ctx);
+	host_tpidr_el0 = read_sysreg(tpidr_el0);
+	host_tpidr_el1 = read_sysreg(tpidr_el1);
+	host_tpidrro_el0 = read_tpidrro_el0();
 	/*
 	 * The Guest thread pointer registers are live only across the assembly
 	 * trampoline: instrumentation hooks in C resolve the current CPU and
@@ -460,15 +432,15 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 			 "msr tpidr_el1, %1\n\t"
 			 "msr tpidrro_el0, %2\n\t"
 			 "isb"
-			 : : "r"(host_el1.tpidr_el0),
-			     "r"(host_el1.tpidr_el1),
-			     "r"(host_el1.tpidrro_el0) : "memory");
+			 : : "r"(host_tpidr_el0),
+			     "r"(host_tpidr_el1),
+			     "r"(host_tpidrro_el0) : "memory");
 	guest_timer_save(ctx);
 	el1_state_save(&ctx->el1);
-	/* Restore Host EL1 before callbacks use the current CPU. */
-	el1_state_restore(&host_el1);
-	host_el1_restored = true;
-	if (gic_loaded) {
+	write_sp_el0(host_sp_el0);
+	if (has_gic) {
+		uint32_t cleared_ppis = 0U;
+		uint64_t released_spis = 0U;
 		int gic_ret = gicv3_virt_cpuif_save_released(
 			gic->state, gic->cpu, host_gic,
 			&cleared_ppis, &released_spis);
@@ -481,14 +453,12 @@ int arm64_vcpu_enter(struct arm64_vcpu_context *ctx,
 			gic_exit->cleared_ppis = cleared_ppis;
 			gic_exit->released_spis = released_spis;
 		}
+	} else {
+		write_sysreg(host_icc_sre, ICC_SRE_EL2);
+		write_sysreg(host_ich_hcr, ICH_HCR_EL2);
 	}
 
-restore_host:
 	el2_state_restore(&host_el2);
-	timer_state_restore(&host_timer);
-	if (!host_el1_restored) {
-		el1_state_restore(&host_el1);
-	}
 	if (ret == 0) {
 		int gic_sysreg = arm64_gic_sysreg_handle(ctx, gic);
 

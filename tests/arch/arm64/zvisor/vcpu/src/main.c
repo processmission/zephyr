@@ -60,17 +60,11 @@ struct host_register_state {
 	uint64_t cptr;
 	uint64_t mdcr;
 	uint64_t cntvoff;
-	uint64_t cntv_ctl;
-	uint64_t cntv_cval;
 	uint64_t cnthctl;
 	uint64_t vmpidr;
 	uint64_t vpidr;
 	uint64_t icc_sre;
 	uint64_t ich_hcr;
-	uint64_t sctlr;
-	uint64_t tcr;
-	uint64_t ttbr0;
-	uint64_t ttbr1;
 	uint64_t tpidr_el0;
 	uint64_t tpidr_el1;
 	uint64_t tpidrro_el0;
@@ -261,17 +255,11 @@ static void host_registers_save(struct host_register_state *state)
 		.cptr = read_cptr_el2(),
 		.mdcr = read_sysreg(mdcr_el2),
 		.cntvoff = read_cntvoff_el2(),
-		.cntv_ctl = read_cntv_ctl_el0(),
-		.cntv_cval = read_cntv_cval_el0(),
 		.cnthctl = read_cnthctl_el2(),
 		.vmpidr = read_vmpidr_el2(),
 		.vpidr = read_sysreg(vpidr_el2),
 		.icc_sre = read_sysreg(ICC_SRE_EL2),
 		.ich_hcr = read_sysreg(ICH_HCR_EL2),
-		.sctlr = read_sctlr_el1(),
-		.tcr = read_tcr_el1(),
-		.ttbr0 = read_ttbr0_el1(),
-		.ttbr1 = read_sysreg(ttbr1_el1),
 		.tpidr_el0 = read_sysreg(tpidr_el0),
 		.tpidr_el1 = read_sysreg(tpidr_el1),
 		.tpidrro_el0 = read_tpidrro_el0(),
@@ -289,17 +277,12 @@ static void host_registers_assert_restored(
 	zassert_equal(read_cptr_el2(), state->cptr);
 	zassert_equal(read_sysreg(mdcr_el2), state->mdcr);
 	zassert_equal(read_cntvoff_el2(), state->cntvoff);
-	zassert_equal(read_cntv_ctl_el0(), state->cntv_ctl);
-	zassert_equal(read_cntv_cval_el0(), state->cntv_cval);
+	zassert_equal(read_cntv_ctl_el0(), 0U);
 	zassert_equal(read_cnthctl_el2(), state->cnthctl);
 	zassert_equal(read_vmpidr_el2(), state->vmpidr);
 	zassert_equal(read_sysreg(vpidr_el2), state->vpidr);
 	zassert_equal(read_sysreg(ICC_SRE_EL2), state->icc_sre);
 	zassert_equal(read_sysreg(ICH_HCR_EL2), state->ich_hcr);
-	zassert_equal(read_sctlr_el1(), state->sctlr);
-	zassert_equal(read_tcr_el1(), state->tcr);
-	zassert_equal(read_ttbr0_el1(), state->ttbr0);
-	zassert_equal(read_sysreg(ttbr1_el1), state->ttbr1);
 	zassert_equal(read_sysreg(tpidr_el0), state->tpidr_el0);
 	zassert_equal(read_sysreg(tpidr_el1), state->tpidr_el1);
 	zassert_equal(read_tpidrro_el0(), state->tpidrro_el0);

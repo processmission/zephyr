@@ -6,7 +6,7 @@
 #include <errno.h>
 #include <string.h>
 
-#include <zephyr/cache.h>
+#include <zephyr/arch/arm64/cache.h>
 #include <zephyr/arch/arm64/cpu.h>
 #include <zephyr/arch/arm64/lib_helpers.h>
 #include <zephyr/irq.h>
@@ -441,23 +441,6 @@ int arm64_stage2_map(struct arm64_stage2 *stage2,
 	return ret;
 }
 
-static int stage2_cache_flush(void *address, size_t size)
-{
-	int ret = sys_cache_data_flush_range(address, size);
-
-	/*
-	 * An unavailable cache-maintenance API is accepted only for page-table
-	 * memory declared hardware coherent. Every other error prevents
-	 * finalization.
-	 */
-	if (ret == -ENOTSUP &&
-	    IS_ENABLED(CONFIG_ARM64_STAGE2_COHERENT_MEMORY)) {
-		return 0;
-	}
-
-	return ret;
-}
-
 int arm64_stage2_finish(struct arm64_stage2 *stage2)
 {
 	int ret;
@@ -474,8 +457,10 @@ int arm64_stage2_finish(struct arm64_stage2 *stage2)
 	}
 
 	for (size_t index = 0U; index < stage2->table_used; index++) {
-		ret = stage2_cache_flush(stage2->tables[index],
-					 CONFIG_MMU_PAGE_SIZE);
+		uint64_t (*table)[ARM64_STAGE2_XLAT_ENTRIES] =
+			&stage2->tables[index];
+
+		ret = arch_dcache_flush_range(table, sizeof(*table));
 		if (ret != 0) {
 			arm64_stage2_clear(stage2);
 			return ret;

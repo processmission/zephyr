@@ -12,13 +12,6 @@ config ARM64_STAGE2
 	  addresses to Host physical addresses. Stage-2 tables isolate Guest
 	  memory from the Host and from other Guests.
 
-config ARM64_STAGE2_COHERENT_MEMORY
-	bool
-	help
-	  The platform guarantees that page-table memory is coherent with
-	  the hardware walker. Permit finalization when cache maintenance
-	  returns -ENOTSUP; other errors still prevent finalization.
-
 config ARM64_VCPU_SUPPORTED
 	bool
 	default y

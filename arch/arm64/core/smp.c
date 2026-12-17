@@ -20,6 +20,7 @@
 #include <ipi.h>
 #include <zephyr/init.h>
 #include <zephyr/arch/arm64/mm.h>
+#include <zephyr/arch/arm64/zvisor.h>
 #include <zephyr/arch/cache.h>
 #include <zephyr/arch/cpu.h>
 #include <zephyr/arch/exception.h>
@@ -33,10 +34,6 @@
 #include "boot.h"
 #if defined(CONFIG_ARM64_VCPU)
 #include "zvisor/switch.h"
-#endif
-
-#if defined(CONFIG_ZVISOR_ARM64)
-void zvisor_arch_secondary_cpu_init(void);
 #endif
 
 #define INV_MPID	UINT64_MAX
