@@ -8,7 +8,6 @@
 #include <string.h>
 
 #include <zephyr/kernel.h>
-#include <zephyr/arch/arch_interface.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
@@ -644,7 +643,6 @@ bool zvisor_arch_vcpu_ipi_clear(const struct zvisor_vcpu *vcpu)
 static void thread_signal_locked(struct zvisor_vcpu_thread *thread)
 {
 	const struct zvisor_vcpu *owner;
-	unsigned int target;
 
 	if (thread == NULL) {
 		return;
@@ -654,16 +652,7 @@ static void thread_signal_locked(struct zvisor_vcpu_thread *thread)
 		return;
 	}
 	(void)k_event_post(&thread->events, (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE);
-	target = owner->data->lcpu;
-
-	/* A local wake is already observed by the current CPU. A remote CPU
-	 * always receives a directed reschedule IPI; the wake event is
-	 * re-sampled at every safe point.
-	 */
-	if (target != ZVISOR_LCPU_NONE && target < arch_num_cpus() &&
-	    target != arch_curr_cpu()->id) {
-		arch_sched_directed_ipi((uint32_t)BIT(target));
-	}
+	zvisor_arch_cpu_kick(owner->data->lcpu);
 }
 
 void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread)

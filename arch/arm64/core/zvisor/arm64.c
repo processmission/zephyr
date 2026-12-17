@@ -873,6 +873,17 @@ int zvisor_arch_cpu_phys_to_logical(uint64_t phys, unsigned int *cpu)
 	return arch_cpu_phys_to_logical(phys, cpu);
 }
 
+void zvisor_arch_cpu_kick(unsigned int cpu)
+{
+#if defined(CONFIG_SMP) && defined(CONFIG_ARCH_HAS_DIRECTED_IPIS)
+	if (cpu < arch_num_cpus() && cpu != arch_curr_cpu()->id) {
+		arch_sched_directed_ipi((uint32_t)BIT(cpu));
+	}
+#else
+	ARG_UNUSED(cpu);
+#endif
+}
+
 void zvisor_arch_timer_cpu_set(unsigned int cpu)
 {
 	z_arm64_el2_timer_cpu_set(cpu);

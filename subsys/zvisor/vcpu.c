@@ -227,55 +227,52 @@ static void vcpu_power_off_locked(const struct zvisor_vcpu *vcpu)
 int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *reason)
 {
 	struct zvisor_vcpu_data *data;
+	struct zvisor_vm_data *vm_data;
 	k_spinlock_key_t key;
-	unsigned int irq_key;
 	int ret = 0;
 	bool log_cpu_off = false;
+	bool notify;
 
 	if (vcpu == NULL || reason == NULL) {
 		return -EINVAL;
 	}
-	data = vcpu->data;
-
-	irq_key = irq_lock();
-	if (!zvisor_vm_operation_begin(vcpu->vm)) {
-		irq_unlock(irq_key);
+	if (vcpu->vm == NULL || vcpu->vm->data == NULL) {
 		return -ECANCELED;
 	}
-	key = k_spin_lock(&vcpu->vm->data->lock);
-	if (vcpu->vm->data->state != ZVISOR_VM_RUNNING ||
-	    vcpu->vm->data->stop_requested ||
-	    vcpu->vm->data->fault_pending || data->stop_requested) {
+	data = vcpu->data;
+	vm_data = vcpu->vm->data;
+
+	key = k_spin_lock(&vm_data->lock);
+	if (vm_data->state != ZVISOR_VM_RUNNING || vm_data->stop_requested ||
+	    vm_data->fault_pending || vm_data->active_ops == UINT32_MAX || data->stop_requested) {
 		ret = -ECANCELED;
 	} else if (data->executing) {
 		ret = -EBUSY;
 	} else if (data->starting || data->state != ZVISOR_VCPU_RUNNING) {
 		ret = -EAGAIN;
 	} else {
-		ret = 0;
+		vm_data->active_ops++;
+		data->executing = true;
 	}
+	k_spin_unlock(&vm_data->lock, key);
 	if (ret != 0) {
-		k_spin_unlock(&vcpu->vm->data->lock, key);
-		zvisor_vm_operation_end(vcpu->vm);
-		irq_unlock(irq_key);
 		return ret;
 	}
-	data->executing = true;
-	k_spin_unlock(&vcpu->vm->data->lock, key);
-	irq_unlock(irq_key);
 
-	ret = zvisor_vcpu_is_stopping(vcpu) ? -ECANCELED :
-		zvisor_arch_vcpu_run(vcpu, reason);
-	irq_key = irq_lock();
-	key = k_spin_lock(&vcpu->vm->data->lock);
+	ret = zvisor_arch_vcpu_run(vcpu, reason);
+
+	key = k_spin_lock(&vm_data->lock);
 	data->executing = false;
 	if (ret == 0 && *reason == ZVISOR_EXIT_CPU_OFF) {
 		vcpu_power_off_locked(vcpu);
 		log_cpu_off = true;
 	}
-	k_spin_unlock(&vcpu->vm->data->lock, key);
-	zvisor_vm_operation_end(vcpu->vm);
-	irq_unlock(irq_key);
+	vm_data->active_ops--;
+	notify = vm_data->stop_requested && vm_data->active_ops == 0U;
+	k_spin_unlock(&vm_data->lock, key);
+	if (notify) {
+		k_sem_give(&vm_data->ops_drained);
+	}
 	if (log_cpu_off) {
 		LOG_DBG("vm%" PRIu32 " vcpu%" PRIu64 " pcpu%u: power OFF", vcpu->vm->config->id,
 			vcpu->config->id, vcpu->data->lcpu);

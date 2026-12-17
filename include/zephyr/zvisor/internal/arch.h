@@ -125,6 +125,16 @@ int zvisor_arch_init(void);
  */
 int zvisor_arch_cpu_phys_to_logical(uint64_t phys, unsigned int *cpu);
 
+/**
+ * @brief Notify a remote CPU of a pending vCPU wake event.
+ *
+ * Local and invalid CPU indices are ignored. The caller holds the vCPU
+ * thread spinlock and may be in interrupt context.
+ *
+ * @param cpu Logical Host CPU index.
+ */
+void zvisor_arch_cpu_kick(unsigned int cpu);
+
 /** Select the online CPU that maintains Host time before starting any vCPU. */
 void zvisor_arch_timer_cpu_set(unsigned int cpu);
 
