@@ -17,6 +17,7 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/internal/mm.h>
+#include <zephyr/kernel/smp.h>
 #include <zephyr/linker/linker-defs.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/barrier.h>
@@ -414,10 +415,14 @@ static void arm64_gic_host_irq_init(void)
 	arch_irq_unlock(key);
 }
 
-void zvisor_arch_secondary_cpu_init(void)
+#if defined(CONFIG_SMP)
+static void zvisor_arch_secondary_cpu_init(void)
 {
 	arm64_gic_cpu_prepare(arch_curr_cpu()->id);
 }
+
+K_SMP_CPU_INIT(zvisor_arch_secondary_cpu_init);
+#endif
 
 static void arm64_gic_guest_irq_prepare(const struct zvisor_vcpu *vcpu)
 {

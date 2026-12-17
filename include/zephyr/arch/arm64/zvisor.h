@@ -191,9 +191,6 @@ struct arm64_vcpu_context {
 
 #endif /* CONFIG_ARM64_VCPU */
 
-/** Initialize per-CPU ZVisor state on a secondary CPU. */
-void zvisor_arch_secondary_cpu_init(void);
-
 #ifdef __cplusplus
 }
 #endif

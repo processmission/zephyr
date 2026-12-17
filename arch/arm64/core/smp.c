@@ -20,7 +20,6 @@
 #include <ipi.h>
 #include <zephyr/init.h>
 #include <zephyr/arch/arm64/mm.h>
-#include <zephyr/arch/arm64/zvisor.h>
 #include <zephyr/arch/cache.h>
 #include <zephyr/arch/cpu.h>
 #include <zephyr/arch/exception.h>
@@ -252,9 +251,6 @@ FUNC_NORETURN void arch_secondary_cpu_init(void)
 #ifdef CONFIG_SMP
 #if !defined(CONFIG_ARM_CUSTOM_INTERRUPT_CONTROLLER)
 	arm_gic_secondary_init();
-#if defined(CONFIG_ZVISOR_ARM64)
-	zvisor_arch_secondary_cpu_init();
-#endif
 
 	irq_enable(SGI_SCHED_IPI);
 #ifdef CONFIG_USERSPACE
