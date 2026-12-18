@@ -8,6 +8,7 @@
 
 #include <zephyr/logging/log.h>
 
+#include "cpu.h"
 #include "zvisor_priv.h"
 #include "vcpu_thread.h"
 
@@ -895,6 +896,9 @@ static int vm_start_locked(const struct zvisor_vm *vm)
 	}
 	if (state == ZVISOR_VM_RUNNING) {
 		return -EALREADY;
+	}
+	if (zvisor_cpu_handoff_aborted()) {
+		return -EBUSY;
 	}
 	if (state == ZVISOR_VM_STOPPED) {
 		ret = vm_rebuild_locked(vm);
