@@ -219,6 +219,52 @@ ZTEST(zvisor_vm_lifecycle, test_multi_cycle_clean_restart)
 	check_quiescence(ZVISOR_VM_STOPPED);
 }
 
+struct isr_api_results {
+	struct k_sem done;
+	int create_ret;
+	int start_ret;
+	int stop_ret;
+	int reset_ret;
+	int destroy_ret;
+	int poll_ret;
+	int block_ret;
+};
+
+static void isr_api_check_expiry(struct k_timer *timer)
+{
+	struct isr_api_results *res = k_timer_user_data_get(timer);
+
+	res->create_ret = zvisor_vm_create(test_vm);
+	res->start_ret = zvisor_vm_start(test_vm);
+	res->stop_ret = zvisor_vm_stop(test_vm);
+	res->reset_ret = zvisor_vm_reset(test_vm);
+	res->destroy_ret = zvisor_vm_destroy(test_vm);
+	res->poll_ret = zvisor_vm_fault_wait(test_vm, K_NO_WAIT);
+	res->block_ret = zvisor_vm_fault_wait(test_vm, K_MSEC(1));
+	k_sem_give(&res->done);
+}
+
+ZTEST(zvisor_vm_lifecycle, test_isr_context_guards)
+{
+	struct isr_api_results res = {};
+	struct k_timer timer;
+
+	k_sem_init(&res.done, 0, 1);
+	k_timer_init(&timer, isr_api_check_expiry, NULL);
+	k_timer_user_data_set(&timer, &res);
+	k_timer_start(&timer, K_MSEC(1), K_NO_WAIT);
+	zassert_ok(k_sem_take(&res.done, TIMEOUT));
+	zassert_ok(k_timer_cleanup(&timer));
+
+	zassert_equal(res.create_ret, -EINVAL);
+	zassert_equal(res.start_ret, -EINVAL);
+	zassert_equal(res.stop_ret, -EINVAL);
+	zassert_equal(res.reset_ret, -EINVAL);
+	zassert_equal(res.destroy_ret, -EINVAL);
+	zassert_equal(res.poll_ret, -EAGAIN);
+	zassert_equal(res.block_ret, -EINVAL);
+}
+
 struct fault_wait_ctx {
 	struct k_sem started;
 	struct k_sem done;

@@ -445,7 +445,7 @@ static int vm_control_internal(const struct zvisor_vm *vm,
 {
 	int ret;
 
-	if (vm == NULL || vm->data == NULL) {
+	if (vm == NULL || vm->data == NULL || k_is_in_isr()) {
 		return -EINVAL;
 	}
 	if (atomic_get(&vm->data->managed) == 0) {
@@ -468,7 +468,7 @@ static int vm_control_internal(const struct zvisor_vm *vm,
 static int vm_control(const struct zvisor_vm *vm,
 		      int (*operation)(const struct zvisor_vm *target), const char *name)
 {
-	if (vm == NULL) {
+	if (vm == NULL || k_is_in_isr()) {
 		return -EINVAL;
 	}
 	if (!zvisor_vm_is_initialized(vm)) {
