@@ -1,5 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 Process Mission
 # SPDX-License-Identifier: Apache-2.0
 
-socs:
-  - name: zvisor_arm64
+family:
+  - name: zvisor
+    series:
+      - name: arm64
+        socs:
+          - name: zvisor_arm64

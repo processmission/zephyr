@@ -151,7 +151,7 @@ above 512. Overrides must be multiples of 32 in 64–1024. See
 `drivers/interrupt_controller/Kconfig.gicv3_virt`.
 
 RK3588 UART2 needs INTID 365. Host 508 gives a virtual limit of 512.
-`soc/zvisor/Kconfig.defconfig` defaults the Guest to 220. Provide a scoped
+`soc/zvisor/arm64/Kconfig.defconfig` defaults the Guest to 220. Provide a scoped
 Guest Kconfig default or prompt for the hidden `NUM_IRQS` symbol and verify
 the resulting value (for example 508). Increasing the Host limit alone
 leaves the Guest unable to handle that SPI.
