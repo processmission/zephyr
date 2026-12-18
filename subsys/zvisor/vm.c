@@ -9,6 +9,7 @@
 #include <zephyr/logging/log.h>
 
 #include "zvisor_priv.h"
+#include "vcpu_thread.h"
 
 LOG_MODULE_REGISTER(zvisor_vm, CONFIG_ZVISOR_VM_LOG_LEVEL);
 
@@ -45,6 +46,9 @@ void zvisor_vm_state_set(const struct zvisor_vm *vm, enum zvisor_vm_state state)
 	k_spinlock_key_t key = k_spin_lock(&data->lock);
 	enum zvisor_vm_state previous = data->state;
 
+	if (previous == ZVISOR_VM_RUNNING && state != ZVISOR_VM_RUNNING) {
+		zvisor_vcpus_stop_locked(vm);
+	}
 	data->state = state;
 	data->stop_requested = false;
 	data->power_action = ZVISOR_VM_POWER_NONE;
@@ -613,12 +617,10 @@ bool zvisor_vm_fault_request(const struct zvisor_vm *vm)
 	key = k_spin_lock(&data->lock);
 	if (data->state == ZVISOR_VM_RUNNING && !data->fault_pending) {
 		data->fault_pending = true;
-		(void)k_event_post(&data->fault_event, BIT(0));
 		data->power_action = ZVISOR_VM_POWER_NONE;
 		data->stop_requested = true;
-		for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-			vm->config->vcpus[i].data->stop_requested = true;
-		}
+		zvisor_vcpus_stop_locked(vm);
+		(void)k_event_post(&data->fault_event, BIT(0));
 		latched = true;
 	}
 	k_spin_unlock(&data->lock, key);
@@ -736,7 +738,7 @@ static void vm_control_release(const struct zvisor_vm *vm)
 	(void)k_mutex_unlock(&vm->data->control_mutex);
 	/* A parked boot vCPU cannot block on an owner that may join it. */
 	if (vm_power_pending(vm) != ZVISOR_VM_POWER_NONE) {
-		zvisor_vcpu_wake(vm->config->boot.vcpu);
+		zvisor_vcpu_thread_signal(zvisor_vcpu_thread_get(vm->config->boot.vcpu));
 	}
 }
 
@@ -781,9 +783,7 @@ static int vm_stop_until(const struct zvisor_vm *vm, k_timepoint_t deadline)
 
 	key = k_spin_lock(&vm->data->lock);
 	vm->data->stop_requested = true;
-	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-		vm->config->vcpus[i].data->stop_requested = true;
-	}
+	zvisor_vcpus_stop_locked(vm);
 	k_spin_unlock(&vm->data->lock, key);
 
 	zvisor_vcpu_threads_stop_request(vm);
@@ -934,9 +934,7 @@ bool zvisor_vm_power_request(const struct zvisor_vm *vm,
 		k_timer_start(&data->power_timer, sys_timepoint_timeout(data->power_deadline),
 			      K_NO_WAIT);
 		data->stop_requested = true;
-		for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-			vm->config->vcpus[i].data->stop_requested = true;
-		}
+		zvisor_vcpus_stop_locked(vm);
 		latched = true;
 	}
 	k_spin_unlock(&data->lock, key);

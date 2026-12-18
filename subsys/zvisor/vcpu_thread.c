@@ -10,6 +10,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/barrier.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/zvisor_generated.h>
 
@@ -118,13 +119,18 @@ static uint32_t thread_events_wait(struct zvisor_vcpu_thread *thread, uint32_t e
 	return k_event_wait(&thread->events, events, false, timeout);
 }
 
-/* Mark the vCPU thread as blocked in a Guest wait for diagnostics and tests. */
 static void guest_wait(struct zvisor_vcpu_thread *thread, k_timeout_t timeout)
 {
-	(void)atomic_set(&thread->waiting, 1);
-	(void)thread_events_wait(thread, ZVISOR_VCPU_THREAD_EVENT_WAKE |
-				 ZVISOR_VCPU_THREAD_EVENT_STOP, timeout);
-	(void)atomic_set(&thread->waiting, 0);
+	struct zvisor_vcpu_data *data = thread->owner->data;
+
+	/* Pair with wake: either we see the kick or the sender sees the waiter. */
+	(void)atomic_set(&data->waiting, 1);
+	barrier_dsync_fence_full();
+	if (!zvisor_arch_vcpu_ipi_clear(thread->owner)) {
+		(void)k_event_wait_safe(&thread->events, ZVISOR_VCPU_THREAD_EVENT_WAKE |
+					ZVISOR_VCPU_THREAD_EVENT_STOP, false, timeout);
+	}
+	(void)atomic_clear(&data->waiting);
 }
 
 static int run_guest(struct zvisor_vcpu_thread *thread)
@@ -136,11 +142,6 @@ static int run_guest(struct zvisor_vcpu_thread *thread)
 		enum zvisor_exit_reason reason = ZVISOR_EXIT_UNKNOWN;
 		int ret;
 
-		/* A wake event posted before this point is re-sampled below. */
-		thread_events_clear(thread, ZVISOR_VCPU_THREAD_EVENT_WAKE);
-		if (zvisor_vcpu_thread_stop_requested(thread)) {
-			break;
-		}
 		if (!zvisor_vcpu_is_active(vcpu)) {
 			guest_wait(thread, K_FOREVER);
 			continue;
@@ -369,7 +370,6 @@ int zvisor_vcpu_thread_create(const struct zvisor_vm *vm,
 	object->kernel_started = false;
 	k_event_init(&object->events);
 	(void)atomic_set(&object->state, (atomic_val_t)ZVISOR_VCPU_THREAD_CREATED);
-	(void)atomic_clear(&object->waiting);
 	(void)atomic_clear(&object->run_seq);
 	(void)atomic_clear(&object->stop_req_seq);
 	(void)atomic_clear(&object->stop_ack_seq);
@@ -444,7 +444,8 @@ void zvisor_vcpu_thread_prepare(struct zvisor_vcpu_thread *thread)
 		return;
 	}
 	key = k_spin_lock(&vcpu->vm->data->lock);
-	vcpu_data->stop_requested = false;
+	(void)atomic_set(&vcpu_data->entry_state, ZVISOR_VCPU_ENTRY_CLOSED);
+	(void)atomic_clear(&vcpu_data->pending_kick);
 	k_spin_unlock(&vcpu->vm->data->lock, key);
 	thread_events_clear(thread, UINT32_MAX);
 
@@ -525,7 +526,7 @@ int zvisor_vcpu_thread_stop(struct zvisor_vcpu_thread *thread, k_timeout_t timeo
 	key = k_spin_lock(&vcpu->vm->data->lock);
 	(void)atomic_inc(&thread->stop_req_seq);
 	target = atomic_get(&thread->stop_req_seq);
-	vcpu->data->stop_requested = true;
+	zvisor_vcpu_stop_locked(vcpu);
 	k_spin_unlock(&vcpu->vm->data->lock, key);
 	zvisor_arch_vm_stop_notify(vcpu->vm);
 
@@ -612,58 +613,30 @@ bool zvisor_arch_vcpu_stop_requested(const struct zvisor_vcpu *vcpu)
 
 bool zvisor_arch_vcpu_entry_allowed(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vcpu_data *vcpu_data;
-	struct zvisor_vm_data *vm_data;
-	k_spinlock_key_t key;
-	bool allowed;
-
-	if (vcpu == NULL) {
-		return false;
-	}
-	vcpu_data = vcpu->data;
-	vm_data = vcpu->vm->data;
-	key = k_spin_lock(&vm_data->lock);
-	allowed = !vm_data->stop_requested && !vm_data->fault_pending &&
-		  !vcpu_data->stop_requested &&
-		  vm_data->state == ZVISOR_VM_RUNNING &&
-		  vcpu_data->state == ZVISOR_VCPU_RUNNING &&
-		  !vcpu_data->starting && vcpu_data->executing;
-	k_spin_unlock(&vm_data->lock, key);
-	return allowed;
+	return vcpu != NULL &&
+	       atomic_get(&vcpu->data->entry_state) == ZVISOR_VCPU_ENTRY_ALLOWED;
 }
 
 bool zvisor_arch_vcpu_ipi_clear(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vcpu_thread *thread = zvisor_vcpu_thread_get(vcpu);
-
-	return thread != NULL &&
-	       k_event_clear(&thread->events, (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE) != 0U;
-}
-
-static void thread_signal_locked(struct zvisor_vcpu_thread *thread, bool reschedule)
-{
-	const struct zvisor_vcpu *owner;
-
-	if (thread == NULL) {
-		return;
-	}
-	owner = thread->owner;
-	if (owner == NULL) {
-		return;
-	}
-	(void)k_event_post(&thread->events, (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE);
-	zvisor_arch_cpu_kick(owner->data->lcpu, reschedule);
+	return vcpu != NULL && atomic_cas(&vcpu->data->pending_kick, 1, 0);
 }
 
 void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread)
 {
+	const struct zvisor_vcpu *owner;
 	k_spinlock_key_t key;
 
 	if (thread == NULL) {
 		return;
 	}
 	key = k_spin_lock(&thread_lock);
-	thread_signal_locked(thread, true);
+	owner = thread->owner;
+	if (owner != NULL) {
+		(void)atomic_set(&owner->data->pending_kick, 1);
+		(void)k_event_post(&thread->events, ZVISOR_VCPU_THREAD_EVENT_WAKE);
+		zvisor_arch_cpu_kick(owner->data->lcpu, true);
+	}
 	k_spin_unlock(&thread_lock, key);
 }
 
@@ -795,11 +768,7 @@ void zvisor_vcpu_threads_stop_request(const struct zvisor_vm *vm)
 {
 	k_spinlock_key_t key = k_spin_lock(&vm->data->lock);
 
-	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-		const struct zvisor_vcpu *vcpu = &vm->config->vcpus[i];
-
-		vcpu->data->stop_requested = true;
-	}
+	zvisor_vcpus_stop_locked(vm);
 	k_spin_unlock(&vm->data->lock, key);
 	zvisor_arch_vm_stop_notify(vm);
 	LOG_DBG("vm%" PRIu32 ": thread stop requested count=%zu", vm->config->id,
@@ -869,16 +838,27 @@ int zvisor_vcpu_threads_destroy(const struct zvisor_vm *vm)
 
 void zvisor_vcpu_wake(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vcpu_thread *thread;
-	k_spinlock_key_t key;
+	struct zvisor_vcpu_data *data;
 
-	if (vcpu == NULL) {
+	if (vcpu == NULL || vcpu->data == NULL) {
 		return;
 	}
-	key = k_spin_lock(&thread_lock);
-	thread = thread_lookup_locked(vcpu);
-	thread_signal_locked(thread, false);
-	k_spin_unlock(&thread_lock, key);
+	data = vcpu->data;
+	(void)atomic_set(&data->pending_kick, 1);
+	barrier_dsync_fence_full();
+	if (atomic_get(&data->waiting) != 0) {
+		k_spinlock_key_t key = k_spin_lock(&thread_lock);
+		struct zvisor_vcpu_thread *thread = thread_lookup_locked(vcpu);
+
+		if (thread != NULL && atomic_get(&data->waiting) != 0) {
+			(void)k_event_post(&thread->events, ZVISOR_VCPU_THREAD_EVENT_WAKE);
+		}
+		k_spin_unlock(&thread_lock, key);
+	}
+	/* A timed wait may have ended before the event was posted. */
+	if (data->lcpu < arch_num_cpus()) {
+		zvisor_arch_cpu_kick(data->lcpu, false);
+	}
 }
 
 void zvisor_vm_wake(const struct zvisor_vm *vm)

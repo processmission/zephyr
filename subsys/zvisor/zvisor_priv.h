@@ -284,12 +284,21 @@ int zvisor_private_ram_clear(const struct zvisor_vm *vm);
  */
 static inline bool zvisor_vcpu_is_stopping(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vm_data *vm_data = vcpu->vm->data;
-	k_spinlock_key_t key = k_spin_lock(&vm_data->lock);
-	bool stopping = vcpu->data->stop_requested;
+	return atomic_get(&vcpu->data->entry_state) == ZVISOR_VCPU_ENTRY_STOPPING;
+}
 
-	k_spin_unlock(&vm_data->lock, key);
-	return stopping;
+/** Revoke Guest entry and latch a stop request while holding the VM lock. */
+static inline void zvisor_vcpu_stop_locked(const struct zvisor_vcpu *vcpu)
+{
+	(void)atomic_set(&vcpu->data->entry_state, ZVISOR_VCPU_ENTRY_STOPPING);
+}
+
+/** Prevent all vCPUs from reentering the Guest while holding the VM lock. */
+static inline void zvisor_vcpus_stop_locked(const struct zvisor_vm *vm)
+{
+	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
+		zvisor_vcpu_stop_locked(&vm->config->vcpus[i]);
+	}
 }
 
 /**

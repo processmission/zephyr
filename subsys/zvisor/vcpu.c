@@ -96,7 +96,9 @@ void zvisor_vcpu_init(const struct zvisor_vcpu *vcpu)
 	key = k_spin_lock(&vcpu->vm->data->lock);
 	data->starting = false;
 	data->executing = false;
-	data->stop_requested = false;
+	(void)atomic_set(&data->entry_state, ZVISOR_VCPU_ENTRY_CLOSED);
+	(void)atomic_clear(&data->pending_kick);
+	(void)atomic_clear(&data->waiting);
 	data->state = ZVISOR_VCPU_OFFLINE;
 	data->boot = (struct zvisor_vcpu_boot){0};
 	k_spin_unlock(&vcpu->vm->data->lock, key);
@@ -112,7 +114,8 @@ void zvisor_vcpu_reset(const struct zvisor_vcpu *vcpu)
 	data->boot = (struct zvisor_vcpu_boot){0};
 	data->starting = false;
 	data->executing = false;
-	data->stop_requested = false;
+	(void)atomic_set(&data->entry_state, ZVISOR_VCPU_ENTRY_CLOSED);
+	(void)atomic_clear(&data->pending_kick);
 	k_spin_unlock(&vcpu->vm->data->lock, key);
 }
 
@@ -128,7 +131,7 @@ enum zvisor_vcpu_state zvisor_vcpu_state_get(const struct zvisor_vcpu *vcpu)
 bool zvisor_vcpu_is_active(const struct zvisor_vcpu *vcpu)
 {
 	k_spinlock_key_t key = k_spin_lock(&vcpu->vm->data->lock);
-	bool active = !vcpu->data->stop_requested &&
+	bool active = !zvisor_vcpu_is_stopping(vcpu) &&
 		      vcpu->data->state != ZVISOR_VCPU_OFFLINE;
 
 	k_spin_unlock(&vcpu->vm->data->lock, key);
@@ -174,7 +177,7 @@ int zvisor_vcpu_power_on(const struct zvisor_vcpu *vcpu,
 		ret = -ECANCELED;
 	}
 	for (size_t i = 0U; ret == 0 && i < vm->config->vcpu_count; i++) {
-		if (vm->config->vcpus[i].data->stop_requested) {
+		if (zvisor_vcpu_is_stopping(&vm->config->vcpus[i])) {
 			ret = -ECANCELED;
 		}
 	}
@@ -197,7 +200,7 @@ int zvisor_vcpu_power_on(const struct zvisor_vcpu *vcpu,
 		    (vm->data->state != ZVISOR_VM_RUNNING ||
 		     vm->data->stop_requested ||
 		     vm->data->fault_pending ||
-		     vcpu->data->stop_requested)) {
+		     zvisor_vcpu_is_stopping(vcpu))) {
 			ret = -ECANCELED;
 		}
 		if (ret == 0) {
@@ -244,7 +247,8 @@ int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *rea
 
 	key = k_spin_lock(&vm_data->lock);
 	if (vm_data->state != ZVISOR_VM_RUNNING || vm_data->stop_requested ||
-	    vm_data->fault_pending || vm_data->active_ops == UINT32_MAX || data->stop_requested) {
+	    vm_data->fault_pending || vm_data->active_ops == UINT32_MAX ||
+	    zvisor_vcpu_is_stopping(vcpu)) {
 		ret = -ECANCELED;
 	} else if (data->executing) {
 		ret = -EBUSY;
@@ -253,6 +257,8 @@ int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *rea
 	} else {
 		vm_data->active_ops++;
 		data->executing = true;
+		/* Only this admission point can open entry. Stop and fault revoke it. */
+		(void)atomic_set(&data->entry_state, ZVISOR_VCPU_ENTRY_ALLOWED);
 	}
 	k_spin_unlock(&vm_data->lock, key);
 	if (ret != 0) {
@@ -262,6 +268,8 @@ int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *rea
 	ret = zvisor_arch_vcpu_run(vcpu, reason);
 
 	key = k_spin_lock(&vm_data->lock);
+	(void)atomic_cas(&data->entry_state, ZVISOR_VCPU_ENTRY_ALLOWED,
+			 ZVISOR_VCPU_ENTRY_CLOSED);
 	data->executing = false;
 	if (ret == 0 && *reason == ZVISOR_EXIT_CPU_OFF) {
 		vcpu_power_off_locked(vcpu);
@@ -284,7 +292,7 @@ void zvisor_vcpu_stop_request(const struct zvisor_vcpu *vcpu)
 {
 	k_spinlock_key_t key = k_spin_lock(&vcpu->vm->data->lock);
 
-	vcpu->data->stop_requested = true;
+	zvisor_vcpu_stop_locked(vcpu);
 	k_spin_unlock(&vcpu->vm->data->lock, key);
 	zvisor_arch_vm_stop_notify(vcpu->vm);
 }

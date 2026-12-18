@@ -57,6 +57,13 @@ enum zvisor_vcpu_state {
 	ZVISOR_VCPU_RUNNING,
 };
 
+/** Guest entry permission published under the VM lock for resident IRQ exits. */
+enum zvisor_vcpu_entry_state {
+	ZVISOR_VCPU_ENTRY_CLOSED,
+	ZVISOR_VCPU_ENTRY_ALLOWED,
+	ZVISOR_VCPU_ENTRY_STOPPING,
+};
+
 /** @} */
 
 /**
@@ -93,10 +100,14 @@ struct zvisor_vcpu_data {
 	bool starting;
 	/** True while the vCPU thread is inside zvisor_vcpu_run(). */
 	bool executing;
-	/** True when a Host stop request is latched for this vCPU. */
-	bool stop_requested;
 	/** Zephyr logical CPU index resolved from the physical assignment. */
 	unsigned int lcpu;
+	/** Entry permission and latched Host stop request. */
+	atomic_t entry_state;
+	/** Coalesced wake request consumed at Guest entry or before sleeping. */
+	atomic_t pending_kick;
+	/** True while preparing to wait or blocked in a Guest wait. */
+	atomic_t waiting;
 	/** Current vCPU lifecycle state; protected by the owning VM lock. */
 	enum zvisor_vcpu_state state;
 	/** Active boot entry parameters; protected by the owning VM lock. */
