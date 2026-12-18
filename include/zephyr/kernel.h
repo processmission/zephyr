@@ -1312,19 +1312,6 @@ int k_thread_cpu_mask_disable(k_tid_t thread, int cpu);
  * @retval -EINVAL @p cpu is out of range, or the thread is currently runnable
  */
 int k_thread_cpu_pin(k_tid_t thread, int cpu);
-
-/**
- * @brief Get the CPU affinity mask of a thread
- *
- * @note You should enable @kconfig{CONFIG_SCHED_CPU_MASK} in your project
- * configuration.
- *
- * @param thread Thread to query
- * @param mask Pointer to store the current CPU affinity mask
- * @retval 0 Success
- * @retval -EINVAL @p thread or @p mask is NULL
- */
-int k_thread_cpu_mask_get(const struct k_thread *thread, uint32_t *mask);
 #endif
 
 /**
@@ -1362,33 +1349,6 @@ __syscall void k_thread_suspend(k_tid_t thread);
  * @param thread ID of thread to resume.
  */
 __syscall void k_thread_resume(k_tid_t thread);
-
-/**
- * @brief Check whether a thread is an idle thread
- *
- * @param thread Thread to query
- * @retval true @p thread is an idle thread
- * @retval false @p thread is not an idle thread or is NULL
- */
-bool k_thread_is_idle(const struct k_thread *thread);
-
-/**
- * @brief Check whether a thread is currently suspended
- *
- * @param thread Thread to query
- * @retval true @p thread is suspended
- * @retval false @p thread is not suspended or is NULL
- */
-bool k_thread_is_suspended(const struct k_thread *thread);
-
-/**
- * @brief Check whether a thread is currently sleeping
- *
- * @param thread Thread to query
- * @retval true @p thread is sleeping (including unstarted threads created with a delay)
- * @retval false @p thread is not sleeping or is NULL
- */
-bool k_thread_is_sleeping(const struct k_thread *thread);
 
 /**
  * @brief Start an inactive thread

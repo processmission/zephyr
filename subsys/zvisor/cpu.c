@@ -5,6 +5,7 @@
 
 #include <errno.h>
 
+#include <ksched.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -80,11 +81,11 @@ static void check_thread(const struct k_thread *thread, void *arg)
 	struct host_check *check = arg;
 	uint32_t mask = 0U;
 
-	if ((thread == k_current_get()) || k_thread_is_idle(thread)) {
+	if ((thread == k_current_get()) || z_thread_is_idle(thread)) {
 		return;
 	}
 
-	if (k_thread_cpu_mask_get(thread, &mask) != 0) {
+	if (z_thread_cpu_mask_get(thread, &mask) != 0) {
 		check->conflict = true;
 		return;
 	}
@@ -95,14 +96,14 @@ static void check_thread(const struct k_thread *thread, void *arg)
 
 	if (check->hosts == 0U) {
 		if ((thread == k_work_queue_thread_get(&k_sys_work_q)) &&
-		    !k_thread_is_suspended(thread)) {
+		    !z_thread_is_suspended(thread)) {
 			return;
 		}
 		check->conflict = true;
 		return;
 	}
 
-	if (k_thread_is_suspended(thread) || k_thread_is_sleeping(thread)) {
+	if (z_thread_is_suspended(thread) || z_thread_is_sleeping(thread)) {
 		check->conflict = true;
 		return;
 	}
@@ -198,7 +199,7 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 	if (hosts == 0U) {
 		uint32_t workq_mask = 0U;
 
-		ret = k_thread_cpu_mask_get(k_work_queue_thread_get(&k_sys_work_q), &workq_mask);
+		ret = z_thread_cpu_mask_get(k_work_queue_thread_get(&k_sys_work_q), &workq_mask);
 		if (ret != 0) {
 			return ret;
 		}
@@ -223,7 +224,7 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 			goto rollback;
 		}
 	}
-	ret = k_thread_cpu_mask_get(k_current_get(), &main_mask);
+	ret = z_thread_cpu_mask_get(k_current_get(), &main_mask);
 	if (ret != 0) {
 		goto rollback;
 	}

@@ -748,7 +748,7 @@ void z_thread_suspend_current(struct k_thread *thread)
 }
 
 #ifdef CONFIG_SCHED_CPU_MASK
-int k_thread_cpu_mask_get(const struct k_thread *thread, uint32_t *mask)
+int z_thread_cpu_mask_get(const struct k_thread *thread, uint32_t *mask)
 {
 	if ((thread == NULL) || (mask == NULL)) {
 		return -EINVAL;
@@ -762,7 +762,7 @@ int k_thread_cpu_mask_get(const struct k_thread *thread, uint32_t *mask)
 }
 #endif /* CONFIG_SCHED_CPU_MASK */
 
-bool k_thread_is_idle(const struct k_thread *thread)
+bool z_thread_is_idle(const struct k_thread *thread)
 {
 	if (thread == NULL) {
 		return false;
@@ -771,7 +771,7 @@ bool k_thread_is_idle(const struct k_thread *thread)
 	return z_is_idle_thread_object(thread);
 }
 
-bool k_thread_is_suspended(const struct k_thread *thread)
+bool z_thread_is_suspended(const struct k_thread *thread)
 {
 	bool suspended = false;
 
@@ -786,7 +786,7 @@ bool k_thread_is_suspended(const struct k_thread *thread)
 	return suspended;
 }
 
-bool k_thread_is_sleeping(const struct k_thread *thread)
+bool z_thread_is_sleeping(const struct k_thread *thread)
 {
 	bool sleeping = false;
 
