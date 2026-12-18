@@ -38,15 +38,6 @@ struct zvisor_vm_arch;
  * @{
  */
 
-/**
- * @brief Convert a VM lifecycle state to its bitmask flag.
- *
- * @param state Lifecycle state enumerator from @ref zvisor_vm_state.
- *
- * @return Single-bit mask corresponding to @p state.
- */
-#define ZVISOR_VM_STATE_BIT(state) BIT(state)
-
 /** Describe one Guest image embedded in the Host image. */
 struct zvisor_payload {
 	/** First byte of the embedded image. */

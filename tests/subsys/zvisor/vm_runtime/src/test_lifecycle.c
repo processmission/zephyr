@@ -54,7 +54,8 @@ ZTEST(zvisor_vm_lifecycle, test_guest_fault_quiesces_before_publication)
 	zassert_true(zvisor_vm_fault_pending(test_vm));
 	zassert_equal(guest_status(GUEST_UNEXPECTED), 0U);
 	zassert_equal(zvisor_vm_stop(test_vm), -EIO);
-	zassert_not_equal(zvisor_vm_start(test_vm), 0);
+	zassert_equal(zvisor_vm_start(test_vm), -EIO);
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_FAULTED);
 	zassert_ok(zvisor_vm_reset(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 	zassert_false(zvisor_vm_fault_pending(test_vm));
@@ -98,8 +99,8 @@ ZTEST(zvisor_vm_lifecycle, test_reset_state_matrix)
 	zassert_ok(zvisor_vm_destroy(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_DEFINED);
 	zassert_ok(zvisor_vm_destroy(test_vm));
-	zassert_equal(zvisor_vm_start(test_vm), -EACCES);
-	zassert_equal(zvisor_vm_reset(test_vm), -EACCES);
+	zassert_equal(zvisor_vm_start(test_vm), -EPERM);
+	zassert_equal(zvisor_vm_reset(test_vm), -EPERM);
 	zassert_ok(zvisor_vm_create(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 	zassert_equal(zvisor_vm_create(test_vm), -EALREADY);
@@ -214,6 +215,17 @@ ZTEST(zvisor_vm_lifecycle, test_multi_cycle_clean_restart)
 
 	zassert_ok(zvisor_vm_stop(test_vm));
 	check_quiescence(ZVISOR_VM_STOPPED);
+}
+
+ZTEST(zvisor_vm_lifecycle, test_stop_reports_eio_when_fault_latched)
+{
+	vm_start_guest();
+	wait_for_boot();
+	zassert_true(zvisor_vm_fault_request(test_vm));
+	zassert_equal(zvisor_vm_stop(test_vm), -EIO);
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_FAULTED);
+	zassert_ok(zvisor_vm_reset(test_vm));
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 }
 
 ZTEST_SUITE(zvisor_vm_lifecycle, NULL, vm_runtime_setup, vm_runtime_before,

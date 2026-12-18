@@ -14,12 +14,6 @@
 
 LOG_MODULE_REGISTER(zvisor_vm, CONFIG_ZVISOR_VM_LOG_LEVEL);
 
-#define VM_LIVE_STATES                                                    \
-	((uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_READY) |                 \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_RUNNING) |               \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_STOPPED) |               \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_FAULTED))
-
 /* The requesting vCPU already closed admission and requested every vCPU to stop. */
 static void power_expire_locked(struct zvisor_vm_data *data)
 {
@@ -584,9 +578,6 @@ static int vm_destroy_locked(const struct zvisor_vm *vm)
 	if (state == ZVISOR_VM_DEFINED) {
 		return 0;
 	}
-	if ((VM_LIVE_STATES & (uint32_t)ZVISOR_VM_STATE_BIT(state)) == 0U) {
-		return -EALREADY;
-	}
 	ret = vm_stop_locked(vm);
 	if (ret != 0) {
 		return ret;
@@ -841,7 +832,7 @@ static int vm_reset_locked(const struct zvisor_vm *vm)
 	int ret;
 
 	if (state == ZVISOR_VM_DEFINED) {
-		return -EACCES;
+		return -EPERM;
 	}
 	ret = vm_stop_locked(vm);
 	if (ret != 0) {
@@ -861,10 +852,16 @@ static int vm_reset_locked(const struct zvisor_vm *vm)
 
 static int vm_stop_request_locked(const struct zvisor_vm *vm)
 {
+	int ret;
+
 	if (zvisor_vm_state_get(vm) == ZVISOR_VM_FAULTED) {
 		return -EIO;
 	}
-	return vm_stop_locked(vm);
+	ret = vm_stop_locked(vm);
+	if (ret != 0) {
+		return ret;
+	}
+	return zvisor_vm_state_get(vm) == ZVISOR_VM_FAULTED ? -EIO : 0;
 }
 
 const char *zvisor_vm_state_str(enum zvisor_vm_state state)
@@ -887,12 +884,26 @@ const char *zvisor_vm_state_str(enum zvisor_vm_state state)
 
 static int vm_start_locked(const struct zvisor_vm *vm)
 {
-	enum zvisor_vm_state state = zvisor_vm_state_get(vm);
+	k_spinlock_key_t key;
+	enum zvisor_vm_state state;
+	bool fault_pending;
 	int ret;
 	int cleanup;
 
+	key = k_spin_lock(&vm->data->lock);
+	state = vm->data->state;
+	fault_pending = vm->data->fault_pending;
+	k_spin_unlock(&vm->data->lock, key);
+
 	if (state == ZVISOR_VM_DEFINED) {
-		return -EACCES;
+		return -EPERM;
+	}
+	if (state == ZVISOR_VM_FAULTED) {
+		return -EIO;
+	}
+	if (fault_pending) {
+		cleanup = zvisor_vm_fault_finish(vm);
+		return cleanup != 0 ? cleanup : -EIO;
 	}
 	if (state == ZVISOR_VM_RUNNING) {
 		return -EALREADY;
