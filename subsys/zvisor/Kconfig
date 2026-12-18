@@ -100,7 +100,6 @@ config ZVISOR_VCPU_STOP_TIMEOUT_MS
 	help
 	  Set how long lifecycle stop waits for Guest execution to return.
 
-rsource "arch/arm64/Kconfig"
 rsource "ivshmem/Kconfig"
 rsource "shell/Kconfig"
 

@@ -15,7 +15,7 @@
 
 #include "guest_layout.h"
 #include "vcpu_thread.h"
-#include "arch/arm64/arm64.h"
+#include "zvisor/arm64.h"
 
 #define MGMT_CPU         0U
 #define VCPU_CPU         1U

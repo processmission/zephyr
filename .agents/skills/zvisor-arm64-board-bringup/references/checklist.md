@@ -137,7 +137,7 @@ CONFIG_ZVISOR=y
 ```
 
 Verify the resolved Host `.config` against `arch/arm64/core/{,zvisor/}Kconfig`
-and `subsys/zvisor/{,arch/arm64/}Kconfig`. Check `ARM_MMU`, `ARM64_PAGE_SIZE_4KB`,
+and `subsys/zvisor/Kconfig`. Check `ARM_MMU`, `ARM64_PAGE_SIZE_4KB`,
 `MMU_PAGE_SIZE=0x1000`, `DCACHE`, `PM_CPU_OPS_PSCI`, `GEN_SW_ISR_TABLE`,
 `MULTITHREADING` and positive `NUM_PREEMPT_PRIORITIES`. Leave `USERSPACE`,
 `ARM64_SVE`, `ARM_PAC` and `ARM_BTI` off. DTS enables `GIC_V3`. Expect
