@@ -79,11 +79,18 @@ struct zvisor_vm_status {
 /**
  * @brief Callback used to enumerate VMs.
  *
+ * Return 0 to continue enumeration or any non-zero value to stop immediately
+ * and propagate that value from zvisor_vm_foreach(). Positive values are
+ * recommended for early stop (such as a search match) and negative errno
+ * values for errors.
+ *
  * @param vm Current VM handle.
  * @param user_data Opaque argument passed to zvisor_vm_foreach().
+ *
+ * @return 0 to continue iteration, or a non-zero value to stop and return it.
  */
-typedef void (*zvisor_vm_foreach_cb_t)(const struct zvisor_vm *vm,
-				       void *user_data);
+typedef int (*zvisor_vm_foreach_cb_t)(const struct zvisor_vm *vm,
+				      void *user_data);
 
 /** @} */
 
@@ -129,14 +136,21 @@ const struct zvisor_vm *zvisor_vm_get_by_id(uint32_t id);
  *
  * Enumeration is read-only and becomes available once ZVisor system
  * initialization finishes. An empty VM set succeeds with zero callbacks.
+ * Iteration stops immediately when @p cb returns a non-zero value, and that
+ * value is returned to the caller. No internal locks are held while invoking
+ * @p cb, so the callback may save VM handles or call lifecycle APIs from
+ * thread context.
+ *
+ * @isr_ok Provided @p cb is ISR-safe and non-blocking.
  *
  * @param cb Callback invoked for each accepted VM.
  * @param user_data Opaque argument passed to @p cb.
  *
- * @retval 0 The callback completed for every accepted VM.
+ * @return Non-zero value returned by @p cb to stop iteration early, or a
+ *         negative errno that kept ZVisor from initializing the VM set.
+ * @retval 0 The callback returned 0 for every accepted VM.
  * @retval -EINVAL @p cb is NULL.
  * @retval -EINPROGRESS ZVisor system initialization has not completed yet.
- * @retval <0 Negative errno that kept ZVisor from initializing the VM set.
  */
 int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data);
 

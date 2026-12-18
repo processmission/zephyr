@@ -102,36 +102,31 @@ static int print_vm_minfo(const struct shell *sh, const struct zvisor_vm *vm)
 	return ret;
 }
 
-struct minfo_result {
-	int error;
-	size_t count;
-};
-
-static void print_all_vm_minfo(const struct zvisor_vm *vm, void *user_data)
+static int print_all_vm_minfo(const struct zvisor_vm *vm, void *user_data)
 {
 	struct zvisor_shell_user_data *data = user_data;
-	struct minfo_result *result = data->user_data;
+	size_t *count = data->user_data;
+	int ret;
 
-	if (result->error != 0) {
-		return;
-	}
-
-	if (result->count != 0U) {
+	if (*count != 0U) {
 		shell_print(data->sh, "");
 	}
 
-	result->error = print_vm_minfo(data->sh, vm);
-	if (result->error == 0) {
-		result->count++;
+	ret = print_vm_minfo(data->sh, vm);
+	if (ret != 0) {
+		return ret;
 	}
+
+	(*count)++;
+	return 0;
 }
 
 static int cmd_minfo(const struct shell *sh, size_t argc, char **argv)
 {
-	struct minfo_result result = {};
+	size_t count = 0U;
 	struct zvisor_shell_user_data data = {
 		.sh = sh,
-		.user_data = &result,
+		.user_data = &count,
 	};
 	int ret;
 
@@ -147,13 +142,12 @@ static int cmd_minfo(const struct shell *sh, size_t argc, char **argv)
 		shell_print(sh, "ZVisor is not initialized");
 		return ret;
 	}
-	if (ret != 0 || result.error != 0) {
-		ret = ret != 0 ? ret : result.error;
+	if (ret != 0) {
 		shell_error(sh, "cannot read VM Virtual address spaces: %d", ret);
 		return ret;
 	}
 
-	if (result.count == 0U) {
+	if (count == 0U) {
 		shell_print(sh, "no static VMs");
 	}
 

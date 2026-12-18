@@ -88,7 +88,10 @@ int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data)
 	}
 
 	STRUCT_SECTION_FOREACH(zvisor_vm, vm) {
-		cb(vm, user_data);
+		ret = cb(vm, user_data);
+		if (ret != 0) {
+			return ret;
+		}
 	}
 
 	return 0;

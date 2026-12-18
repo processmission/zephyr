@@ -312,5 +312,22 @@ ZTEST(zvisor_vm_lifecycle, test_stop_reports_eio_when_fault_latched)
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 }
 
+static int stop_early_cb(const struct zvisor_vm *vm, void *user_data)
+{
+	size_t *seen = user_data;
+
+	ARG_UNUSED(vm);
+	(*seen)++;
+	return 42;
+}
+
+ZTEST(zvisor_vm_lifecycle, test_foreach_stops_early_and_propagates)
+{
+	size_t seen = 0U;
+
+	zassert_equal(zvisor_vm_foreach(stop_early_cb, &seen), 42);
+	zassert_equal(seen, 1U);
+}
+
 ZTEST_SUITE(zvisor_vm_lifecycle, NULL, vm_runtime_setup, vm_runtime_before,
 	    vm_runtime_after, NULL);

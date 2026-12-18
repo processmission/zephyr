@@ -31,11 +31,12 @@ static const struct zvisor_vm *passthrough_vm;
 /* Host mapping of the Guest mailbox page. */
 static uint8_t *mailbox;
 
-static void collect_vm(const struct zvisor_vm *found, void *user_data)
+static int collect_vm(const struct zvisor_vm *found, void *user_data)
 {
 	const struct zvisor_vm **out = user_data;
 
 	*out = found;
+	return 0;
 }
 
 /* The Guest writes its status words with the MMU off, bypassing the cache. */

@@ -38,15 +38,16 @@ static bool vm_matches(const struct zvisor_vm *vm, const char *selector)
 	return strcmp(label, selector) == 0;
 }
 
-static void find_vm(const struct zvisor_vm *vm, void *user_data)
+static int find_vm(const struct zvisor_vm *vm, void *user_data)
 {
 	struct vm_find_context *context = user_data;
 
-	if (context->vm != NULL || !vm_matches(vm, context->selector)) {
-		return;
+	if (!vm_matches(vm, context->selector)) {
+		return 0;
 	}
 
 	context->vm = vm;
+	return 1;
 }
 
 int zvisor_shell_find_vm(const struct shell *sh, const char *selector,
@@ -66,7 +67,7 @@ int zvisor_shell_find_vm(const struct shell *sh, const char *selector,
 		shell_print(sh, "ZVisor is not initialized");
 		return ret;
 	}
-	if (ret != 0) {
+	if (ret < 0) {
 		shell_error(sh, "cannot enumerate VMs: %d", ret);
 		return ret;
 	}
@@ -86,7 +87,7 @@ struct vm_select_context {
 	bool have_prev;
 };
 
-static void select_next_vm(const struct zvisor_vm *vm, void *user_data)
+static int select_next_vm(const struct zvisor_vm *vm, void *user_data)
 {
 	struct vm_select_context *context = user_data;
 	uint32_t id = vm->config->id;
@@ -95,13 +96,15 @@ static void select_next_vm(const struct zvisor_vm *vm, void *user_data)
 	 * than the previous pick", which needs no shared mutable array.
 	 */
 	if (context->have_prev && (id <= context->prev_id)) {
-		return;
+		return 0;
 	}
 
 	if ((context->selected == NULL) ||
 	    (id < context->selected->config->id)) {
 		context->selected = vm;
 	}
+
+	return 0;
 }
 
 void zvisor_shell_vm_dynamic_get(size_t idx, struct shell_static_entry *entry)
