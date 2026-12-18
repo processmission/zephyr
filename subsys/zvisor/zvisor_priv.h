@@ -29,25 +29,22 @@ extern "C" {
  * @{
  */
 
-/** Sentinel state for a VM that has not been prepared or published. */
+/** Sentinel state for a VM that has not been prepared or initialized. */
 #define ZVISOR_VM_STATE_UNSET ((enum zvisor_vm_state)0)
 
 /**
- * @brief Return whether the static VM set is accessible to the current caller.
+ * @brief Return whether ZVisor has finished initializing the static VM set.
  *
- * Accessible once system initialization has published the VM set, or to the
- * boot thread during system initialization.
- *
- * @retval true The caller may access static VM descriptors.
- * @retval false Static VM descriptors are not yet accessible.
+ * @retval true System initialization completed and the static VM set is valid.
+ * @retval false System initialization is still running or failed.
  */
-bool zvisor_vms_accessible(void);
+bool zvisor_vms_ready(void);
 
 /** Release vCPU threads waiting for the Host to allow Guest entry. */
 void zvisor_vcpu_threads_boot_complete(void);
 
 /**
- * @brief Prepare one VM before publishing the static VM set.
+ * @brief Prepare one VM before completing static VM set initialization.
  *
  * Resolves virtual device backends, validates the embedded payload,
  * initializes per-VM synchronization primitives and vCPU state, and resolves
@@ -57,7 +54,7 @@ void zvisor_vcpu_threads_boot_complete(void);
  *
  * @retval 0 The VM is prepared in @ref ZVISOR_VM_DEFINED.
  * @retval -EINVAL @p vm is NULL or has invalid device or payload metadata.
- * @retval -EBUSY @p vm is already published in a live state.
+ * @retval -EBUSY @p vm is already initialized in a live state.
  * @retval -ENODEV A declared virtual device has no registered backend.
  * @retval -ERANGE Payload bounds overflow or a CPU identity is out of range.
  * @retval -EACCES The boot entry is outside executable private RAM.
@@ -66,14 +63,53 @@ void zvisor_vcpu_threads_boot_complete(void);
 int zvisor_vm_prepare(const struct zvisor_vm *vm);
 
 /**
- * @brief Publish a new lifecycle state for a VM.
+ * @brief Internal create helper used during ZVisor auto-start.
+ *
+ * Reuses the per-VM control mutex and fault-completion handling without
+ * requiring system initialization to have completed.
+ *
+ * @param vm Managed VM to create.
+ *
+ * @retval 0 Runtime resources are allocated and the VM is @ref ZVISOR_VM_READY.
+ * @retval <0 Negative errno on failure.
+ */
+int zvisor_vm_create_internal(const struct zvisor_vm *vm);
+
+/**
+ * @brief Internal start helper used during ZVisor auto-start.
+ *
+ * Reuses the per-VM control mutex and fault-completion handling without
+ * requiring system initialization to have completed.
+ *
+ * @param vm Managed VM to start.
+ *
+ * @retval 0 The VM is @ref ZVISOR_VM_RUNNING.
+ * @retval <0 Negative errno on failure.
+ */
+int zvisor_vm_start_internal(const struct zvisor_vm *vm);
+
+/**
+ * @brief Internal destroy helper used during ZVisor auto-start cleanup.
+ *
+ * Reuses the per-VM control mutex and fault-completion handling without
+ * requiring system initialization to have completed.
+ *
+ * @param vm Managed VM to destroy.
+ *
+ * @retval 0 Runtime resources are released and the VM is @ref ZVISOR_VM_DEFINED.
+ * @retval <0 Negative errno on failure.
+ */
+int zvisor_vm_destroy_internal(const struct zvisor_vm *vm);
+
+/**
+ * @brief Set a new lifecycle state for a VM.
  *
  * Clears stop request latches, clears any latched fault when entering
  * @ref ZVISOR_VM_READY or @ref ZVISOR_VM_DEFINED, and posts the fault event
  * when entering @ref ZVISOR_VM_FAULTED.
  *
  * @param vm Target VM.
- * @param state New lifecycle state to publish.
+ * @param state New lifecycle state to set.
  */
 void zvisor_vm_state_set(const struct zvisor_vm *vm, enum zvisor_vm_state state);
 
@@ -117,7 +153,7 @@ void zvisor_vm_fault_try_finish(const struct zvisor_vm *vm, k_timepoint_t deadli
 bool zvisor_vm_fault_request(const struct zvisor_vm *vm);
 
 /**
- * @brief Quiesce a fault-latched VM and publish @ref ZVISOR_VM_FAULTED.
+ * @brief Quiesce a fault-latched VM and enter @ref ZVISOR_VM_FAULTED.
  *
  * Uses @kconfig{CONFIG_ZVISOR_VCPU_STOP_TIMEOUT_MS} as the quiescence timeout.
  * Caller must hold the VM's control mutex.
@@ -248,12 +284,21 @@ int zvisor_private_ram_clear(const struct zvisor_vm *vm);
  */
 static inline bool zvisor_vcpu_is_stopping(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vm_data *vm_data = vcpu->vm->data;
-	k_spinlock_key_t key = k_spin_lock(&vm_data->lock);
-	bool stopping = vcpu->data->stop_requested;
+	return atomic_get(&vcpu->data->entry_state) == ZVISOR_VCPU_ENTRY_STOPPING;
+}
 
-	k_spin_unlock(&vm_data->lock, key);
-	return stopping;
+/** Revoke Guest entry and latch a stop request while holding the VM lock. */
+static inline void zvisor_vcpu_stop_locked(const struct zvisor_vcpu *vcpu)
+{
+	(void)atomic_set(&vcpu->data->entry_state, ZVISOR_VCPU_ENTRY_STOPPING);
+}
+
+/** Prevent all vCPUs from reentering the Guest while holding the VM lock. */
+static inline void zvisor_vcpus_stop_locked(const struct zvisor_vm *vm)
+{
+	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
+		zvisor_vcpu_stop_locked(&vm->config->vcpus[i]);
+	}
 }
 
 /**
@@ -344,7 +389,7 @@ int zvisor_vcpu_threads_ensure(const struct zvisor_vm *vm);
 /**
  * @brief Prepare and start every vCPU thread of a VM.
  *
- * Resets the boot vCPU architecture context, publishes @ref ZVISOR_VM_RUNNING,
+ * Resets the boot vCPU architecture context, enters @ref ZVISOR_VM_RUNNING,
  * and starts all vCPU thread wrappers.
  *
  * @param vm Target VM.

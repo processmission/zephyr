@@ -64,7 +64,7 @@ struct zvisor_vcpu_thread {
 	k_thread_stack_t *stack;
 	/** Owning vCPU descriptor bound to this wrapper. */
 	const struct zvisor_vcpu *owner;
-	/** Drives every run, wake and stop transition. */
+	/** Drives lifecycle transitions and blocked Guest waits. */
 	struct k_event events;
 	/** Current lifecycle state from @ref zvisor_vcpu_thread_state. */
 	atomic_t state;
@@ -72,8 +72,6 @@ struct zvisor_vcpu_thread {
 	bool kernel_started;
 	/** True while a non-section test VM owns this slot during creation. */
 	bool reserved;
-	/** True while the vCPU thread blocks waiting for a Guest wake. */
-	atomic_t waiting;
 	/** Generation counter incremented on each start cycle. */
 	atomic_t run_seq;
 	/** Generation counter incremented on each stop request. */
@@ -133,7 +131,8 @@ static inline bool zvisor_vcpu_thread_stop_requested(const struct zvisor_vcpu_th
  */
 static inline bool zvisor_vcpu_thread_is_waiting(const struct zvisor_vcpu_thread *thread)
 {
-	return thread != NULL && atomic_get(&thread->waiting) != 0;
+	return thread != NULL && thread->owner != NULL &&
+	       atomic_get(&thread->owner->data->waiting) != 0;
 }
 
 /**
@@ -141,14 +140,13 @@ static inline bool zvisor_vcpu_thread_is_waiting(const struct zvisor_vcpu_thread
  *
  * @param thread Thread wrapper to query.
  *
- * @retval true @ref ZVISOR_VCPU_THREAD_EVENT_WAKE is set on @p thread.
+ * @retval true The vCPU has an unconsumed kick.
  * @retval false No wake event is pending or @p thread is NULL.
  */
 static inline bool zvisor_vcpu_thread_ipi_pending(const struct zvisor_vcpu_thread *thread)
 {
-	return thread != NULL &&
-	       k_event_test((struct k_event *)&thread->events,
-			    (uint32_t)ZVISOR_VCPU_THREAD_EVENT_WAKE) != 0U;
+	return thread != NULL && thread->owner != NULL &&
+	       atomic_get(&thread->owner->data->pending_kick) != 0;
 }
 
 /**

@@ -27,7 +27,7 @@ _ASM_FILE_PROLOGUE
  * ISR and/or context switch.
  */
 
-.macro z_arm64_enter_exc xreg0, xreg1, el
+.macro z_arm64_enter_exc xreg0, xreg1, el, from_call=0
 	/*
 	 * Two things can happen to the remaining registers:
 	 *
@@ -83,6 +83,10 @@ _ASM_FILE_PROLOGUE
 	str	x29, [sp, ___esf_t_fp_OFFSET]
 #endif
 
+	.if	\from_call
+	/* z_arm64_irq_dispatch supplies the caller's PSTATE and return PC. */
+	stp	x1, lr, [sp, ___esf_t_spsr_elr_OFFSET]
+	.else
 #ifdef CONFIG_ARM64_KERNEL_EL2
 	mrs	\xreg0, spsr_el2
 	mrs	\xreg1, elr_el2
@@ -91,6 +95,7 @@ _ASM_FILE_PROLOGUE
 	mrs	\xreg1, elr_el1
 #endif
 	stp	\xreg0, \xreg1, [sp, ___esf_t_spsr_elr_OFFSET]
+	.endif
 
 #ifdef CONFIG_ARM64_SAFE_EXCEPTION_STACK
 	.if	\el == el0
@@ -111,15 +116,7 @@ _ASM_FILE_PROLOGUE
 	add	\xreg0, \xreg0, \xreg1
 	msr	tpidrro_el0, \xreg0
 
-#ifdef CONFIG_ARM64_VCPU
-	/*
-	 * Preserve the interrupted FP/SIMD state before any C handler runs.
-	 * The helper keeps the outermost state in the thread context and the
-	 * nested ones in bounded per-CPU slots, so the frame keeps its EL1
-	 * size and the vector slot stays within 128 bytes.
-	 */
-	bl	z_arm64_fpu_eager_enter_exc
-#elif defined(CONFIG_FPU_SHARING)
+#ifdef CONFIG_FPU_SHARING
 	bl	z_arm64_fpu_enter_exc
 #endif
 
@@ -310,6 +307,25 @@ SECTION_SUBSEC_FUNC(exc_vector_table,_vector_table_section,_vector_table)
 	b	.
 #endif
 
+#if defined(CONFIG_ARM64_VCPU) && defined(CONFIG_GEN_SW_ISR_TABLE)
+/*
+ * A Host interrupt won the race with a routed Guest IRQ. Enter as for a
+ * hardware IRQ, with the acknowledged INTID in the frame's x0 slot.
+ */
+GTEXT(z_arm64_irq_dispatch)
+SECTION_FUNC(TEXT, z_arm64_irq_dispatch)
+	mrs	x1, daif
+	msr	daifset, #(DAIFSET_IRQ_BIT)
+	mrs	x2, CurrentEL
+	mrs	x3, SPSel
+	orr	x1, x1, x2
+	orr	x1, x1, x3
+	z_arm64_enter_exc x0, x1, el1, from_call=1
+	mov	x3, sp
+	b	z_arm64_irq_enter
+	.cfi_endproc
+#endif
+
 #if defined(CONFIG_DEBUG_COREDUMP_SMP_FREEZE_CPUS) && defined(CONFIG_EXTRA_EXCEPTION_INFO)
 /*
  * ISR entry for the coredump freeze IPI (see z_arm64_coredump_freeze_ipi_handler
@@ -453,9 +469,6 @@ z_arm64_exit_exc_fpu_done:
 	mov	x1, #TPIDRROEL0_EXC_UNIT
 	orr	x2, x0, #TPIDRROEL0_IN_EL0
 	csel	x0, x2, x0, eq
-#ifdef CONFIG_ARM64_VCPU
-	lsr	x3, x0, #TPIDRROEL0_EXC_SHIFT
-#endif
 	sub	x0, x0, x1
 	msr	tpidrro_el0, x0
 
@@ -464,12 +477,6 @@ z_arm64_exit_exc_fpu_done:
 	ldr	x0, [sp, ___esf_t_sp_el0_OFFSET]
 	msr	sp_el0, x0
 1:
-#endif
-
-#ifdef CONFIG_ARM64_VCPU
-	/* No C code may execute after restoring the interrupted FP/SIMD state. */
-	mov	x0, x3
-	bl	z_arm64_fpu_eager_exit_exc
 #endif
 
 	ldp	x0, x1, [sp, ___esf_t_x0_x1_OFFSET]
@@ -499,79 +506,3 @@ z_arm64_exit_exc_fpu_done:
 	 */
 	.cfi_endproc
 	eret
-
-#ifdef CONFIG_ARM64_VCPU
-/*
- * Save the FP/SIMD state interrupted by the exception being entered.
- *
- * The outermost exception saved the current thread context. Deeper
- * exceptions use one per-CPU slot each; exceeding the bounded number of
- * slots leaves the state untouched and flags the condition.
- *
- * Called from z_arm64_enter_exc after the ESF is built, so all caller-saved
- * registers are free.
- */
-GTEXT(z_arm64_fpu_eager_enter_exc)
-SECTION_FUNC(TEXT, z_arm64_fpu_eager_enter_exc)
-	mrs	x3, tpidrro_el0
-	lsr	x3, x3, #TPIDRROEL0_EXC_SHIFT
-	cmp	x3, #1
-	b.ne	1f
-	get_current_thread x0, 2f
-	add	x0, x0, #thread_offset_to_saved_fp_context
-	b	z_arm64_fpu_save
-1:
-	get_cpu	x0
-	sub	x3, x3, #2
-	cmp	x3, #CONFIG_ARM64_VCPU_NESTED_FP_SLOTS
-	b.hs	3f
-	add	x0, x0, #_cpu_offset_to_nested_fp
-	mov	x1, #__z_arm64_fp_context_SIZEOF
-	madd	x0, x3, x1, x0
-	b	z_arm64_fpu_save
-3:
-	/*
-	 * No slot can preserve the interrupted FP/SIMD state any more.
-	 * Record the condition and stop instead of silently corrupting the
-	 * outer context, which would also happen without CONFIG_ASSERT.
-	 */
-	get_cpu	x0
-	mov	x1, #1
-	strb	w1, [x0, #_cpu_offset_to_nested_fp_overflow]
-	mov	x1, sp
-	mov	x0, #0		/* K_ERR_CPU_EXCEPTION */
-	bl	z_arm64_fatal_error
-	/*
-	 * Returning would resume the interrupted context with an FP/SIMD state
-	 * that was never preserved. Halt as an unreturnable failsafe.
-	 */
-	mov	x0, #0		/* K_ERR_CPU_EXCEPTION */
-	b	arch_system_halt
-2:
-	ret
-
-/*
- * Restore the FP/SIMD state for the exception that is being left.
- *
- * @param x0 exception depth before the decrement performed by the caller.
- */
-GTEXT(z_arm64_fpu_eager_exit_exc)
-SECTION_FUNC(TEXT, z_arm64_fpu_eager_exit_exc)
-	mov	x3, x0
-	cmp	x3, #1
-	b.ne	1f
-	get_current_thread x0, 2f
-	add	x0, x0, #thread_offset_to_saved_fp_context
-	b	z_arm64_fpu_restore
-1:
-	get_cpu	x0
-	sub	x3, x3, #2
-	cmp	x3, #CONFIG_ARM64_VCPU_NESTED_FP_SLOTS
-	b.hs	2f
-	add	x0, x0, #_cpu_offset_to_nested_fp
-	mov	x1, #__z_arm64_fp_context_SIZEOF
-	madd	x0, x3, x1, x0
-	b	z_arm64_fpu_restore
-2:
-	ret
-#endif /* CONFIG_ARM64_VCPU */

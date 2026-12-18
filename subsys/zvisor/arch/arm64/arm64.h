@@ -8,65 +8,26 @@
  * @brief ZVisor ARM64 backend state and Guest exit handling.
  */
 
-#ifndef ZEPHYR_ARCH_ARM64_CORE_ZVISOR_ARM64_H_
-#define ZEPHYR_ARCH_ARM64_CORE_ZVISOR_ARM64_H_
+#ifndef ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_ARM64_H_
+#define ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_ARM64_H_
 
-#include <stdint.h>
-
-#include <zephyr/arch/arm64/zvisor.h>
-
-#include "stage2.h"
-#include "switch.h"
-
-#if defined(CONFIG_ZVISOR_ARM64)
 #include <stdbool.h>
+#include <stdint.h>
 
 #include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/zvisor/internal/arch.h>
 
-#include "vtimer.h"
-#endif
+#include "zvisor/stage2.h"
+#include "zvisor/switch.h"
+#include "zvisor/vtimer.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /** @cond INTERNAL_HIDDEN */
-
-#if defined(CONFIG_ARM64_VCPU)
-
-/**
- * @name Guest System Register Emulation
- * @{
- */
-
-/**
- * @brief Emulate a trapped AArch64 EL1 system register access.
- *
- * Handles trapped ID registers, debug register resets, and GICv3 SGI
- * generation registers. Advances @p ctx->pc on success.
- *
- * @param[in,out] ctx Captured vCPU context from the latest exit.
- * @param gic Optional virtual GIC CPU interface binding, or NULL.
- * @param[out] wake_cpus Optional bitmask of target vCPUs to wake on SGI writes;
- *             always cleared to 0 when non-NULL.
- *
- * @retval 0 The trapped system register access was emulated.
- * @retval -EINVAL @p ctx is NULL.
- * @retval -ENOTSUP The exit is not a supported system register trap.
- * @retval -ERANGE Guest PC cannot advance without overflowing.
- */
-int zvisor_arm64_sysreg_handle(struct arm64_vcpu_context *ctx,
-			       const struct arm64_vcpu_gic *gic,
-			       uint64_t *wake_cpus);
-
-/** @} */
-
-#endif /* CONFIG_ARM64_VCPU */
-
-#if defined(CONFIG_ZVISOR_ARM64)
 
 struct zvisor_vdev_api;
 struct zvisor_vm;
@@ -208,12 +169,17 @@ bool zvisor_arm64_irq_enter(uint32_t irq_id);
  * Updates the target Guest register on read and advances Guest PC when handled.
  *
  * @param vcpu vCPU that took the Stage-2 data abort.
+ * @param resident Only attempt GIC reads that can use the live CPU interface.
  *
  * @retval ZVISOR_ARM64_MMIO_HANDLED Trapped MMIO access completed.
  * @retval ZVISOR_ARM64_MMIO_SKIPPED Exit is not a valid emulated MMIO trap.
  * @retval ZVISOR_ARM64_MMIO_FAILED Target virtual device failed the access.
  */
-enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu);
+enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu *vcpu,
+						       bool resident);
+
+/** Complete a stateless PSCI call, or return false to defer it until after put. */
+bool zvisor_arm64_psci_query(struct arm64_vcpu_context *ctx);
 
 /**
  * @brief Decode an unhandled ARM64 Guest exit into a portable exit reason.
@@ -268,12 +234,10 @@ int zvisor_arm64_psci_handle(const struct zvisor_vcpu *vcpu,
 
 /** @} */
 
-#endif /* CONFIG_ZVISOR_ARM64 */
-
 /** @endcond */
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* ZEPHYR_ARCH_ARM64_CORE_ZVISOR_ARM64_H_ */
+#endif /* ZEPHYR_SUBSYS_ZVISOR_ARCH_ARM64_ARM64_H_ */

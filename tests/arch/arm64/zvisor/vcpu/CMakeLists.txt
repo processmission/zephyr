@@ -6,6 +6,8 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(arm64_vcpu)
 
 if(CONFIG_ZVISOR_ARM64)
+  target_include_directories(app PRIVATE ${ZEPHYR_BASE}/subsys/zvisor)
+
   if(NOT SYSBUILD)
     message(FATAL_ERROR
       "arm64_vcpu embeds a Zephyr Guest and must be built with Sysbuild"

@@ -202,7 +202,7 @@ void zvisor_vm_wake(const struct zvisor_vm *vm);
 /**
  * @brief Read a VM's lifecycle state.
  *
- * The VM must be published; use zvisor_vm_is_published() before calling this
+ * The VM must be initialized; use zvisor_vm_is_initialized() before calling this
  * function for a descriptor that may not be registered.
  *
  * @param vm VM to query.
@@ -226,20 +226,10 @@ enum zvisor_vm_state zvisor_vm_state_get(const struct zvisor_vm *vm);
 const char *zvisor_vm_state_str(enum zvisor_vm_state state);
 
 /**
- * @brief Check whether a VM has been published by ZVisor.
- *
- * @param vm VM to query.
- *
- * @retval true The VM is registered and has a public lifecycle state.
- * @retval false The VM is unregistered or @p vm is NULL.
- */
-bool zvisor_vm_is_published(const struct zvisor_vm *vm);
-
-/**
  * @brief Check whether a VM has a latched fault.
  *
  * The latch closes admission immediately. It remains set after FAULTED is
- * published and is cleared when reset publishes READY.
+ * entered and is cleared when reset enters READY.
  *
  * @param vm VM to query.
  *

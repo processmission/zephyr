@@ -19,7 +19,7 @@ ZTEST(zvisor_psci, test_psci_boot_cpu_off_denied)
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_RUNNING);
 	zassert_equal(zvisor_vcpu_state_get(test_vcpu), ZVISOR_VCPU_RUNNING);
 	zassert_equal(zvisor_arm64_vcpu_arch(test_vcpu)->ctx.stage2, stage2);
-	zassert_false(test_vcpu->data->stop_requested);
+	zassert_false(zvisor_arch_vcpu_stop_requested(test_vcpu));
 	check_psci('o', -3);
 	send_command('x');
 	zvisor_vcpu_wake(test_vcpu);

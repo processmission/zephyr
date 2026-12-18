@@ -379,9 +379,9 @@ static uint64_t guest_vmcr(const struct gicv3_cpuif_state *state)
 	return state->ich_vmcr_el2 & ~ICH_VMCR_EL2_VEOIMODE;
 }
 
-static void write_guest(const struct gicv3_cpuif_state *state,
-			uint64_t host_sre_el2)
+static void write_guest(const struct gicv3_cpu_state *cpu, uint64_t host_sre_el2)
 {
+	const struct gicv3_cpuif_state *state = &cpu->cpuif;
 	bool trap_common = (state->ich_hcr_el2 & ICH_HCR_EL2_TC_BIT) != 0ULL;
 	uint64_t sre_el2 = (host_sre_el2 & ~ICC_SRE_ELx_EN_BIT) |
 			   ICC_SRE_ELx_SRE_BIT;
@@ -404,11 +404,46 @@ static void write_guest(const struct gicv3_cpuif_state *state,
 		ap0r_write(index, state->ich_ap0r_el2[index]);
 		ap1r_write(index, state->ich_ap1r_el2[index]);
 	}
+}
+
+static void write_guest_lrs(struct gicv3_cpu_state *cpu, uint64_t old_hcr)
+{
+	struct gicv3_cpuif_state *state = &cpu->cpuif;
+
 	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
-		lr_write(index, state->ich_lr_el2[index]);
+		uint64_t lr = state->ich_lr_el2[index];
+		uint32_t irq = gicv3_lr_vintid(lr);
+
+		/*
+		 * A pending edge SGI needs no maintenance exit on EOI unless
+		 * another interrupt is waiting for a free list register. Restore
+		 * EOI on the next load if the Guest kept the interrupt active.
+		 */
+		if (irq < GIC_PPI_INT_BASE && (lr & ICH_LR_EL2_STATE_MASK) != 0U) {
+			if ((lr & ICH_LR_EL2_STATE_MASK) == ICH_LR_EL2_STATE_PENDING &&
+			    (cpu->private.level & gicv3_bit32(irq)) == 0U &&
+			    (state->ich_hcr_el2 & ICH_HCR_EL2_LRENPIE_BIT) == 0U) {
+				lr &= ~ICH_LR_EL2_EOI;
+			} else {
+				lr |= ICH_LR_EL2_EOI;
+			}
+		}
+		if (!state->resident || state->loaded_lr_el2[index] != lr) {
+			lr_write(index, lr);
+			state->loaded_lr_el2[index] = lr;
+		}
 	}
-	write_sysreg(state->ich_hcr_el2, ICH_HCR_EL2);
+	if (!state->resident || state->ich_hcr_el2 != old_hcr) {
+		write_sysreg(state->ich_hcr_el2, ICH_HCR_EL2);
+	}
 	barrier_isync_fence_full();
+}
+
+static void read_guest_lrs(struct gicv3_cpuif_state *state)
+{
+	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
+		state->ich_lr_el2[index] = lr_read(index);
+	}
 }
 
 static void read_guest(struct gicv3_cpuif_state *state)
@@ -424,9 +459,7 @@ static void read_guest(struct gicv3_cpuif_state *state)
 		state->ich_ap0r_el2[index] = ap0r_read(index);
 		state->ich_ap1r_el2[index] = ap1r_read(index);
 	}
-	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
-		state->ich_lr_el2[index] = lr_read(index);
-	}
+	read_guest_lrs(state);
 }
 
 static void restore_host(const struct gicv3_host_state *host)
@@ -612,7 +645,7 @@ static void irq_clear_pending(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.pending &= ~gicv3_bit32(irq);
 	} else {
-		gic->spi_pending[gicv3_spi_word(irq)] &= ~gicv3_spi_mask(irq);
+		gicv3_spi_clear_pending(gic, gicv3_spi_word(irq), gicv3_spi_mask(irq));
 	}
 }
 
@@ -622,7 +655,10 @@ static void irq_clear_software_active(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.active &= ~gicv3_bit32(irq);
 	} else {
-		gic->spi_active[gicv3_spi_word(irq)] &= ~gicv3_spi_mask(irq);
+		size_t word = gicv3_spi_word(irq);
+
+		gic->spi_active[word] &= ~gicv3_spi_mask(irq);
+		gicv3_spi_update_words(gic, word);
 	}
 }
 
@@ -632,7 +668,10 @@ static void irq_set_software_active(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.active |= gicv3_bit32(irq);
 	} else if (gicv3_intid_is_spi(irq)) {
-		gic->spi_active[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		size_t word = gicv3_spi_word(irq);
+
+		gic->spi_active[word] |= gicv3_spi_mask(irq);
+		gicv3_spi_update_words(gic, word);
 	} else {
 		/* Unused INTID range. */
 	}
@@ -747,7 +786,8 @@ static uint32_t irq_scan_word(const struct gicv3_state *gic, uint32_t cpu,
 		size_t spi = word - 1U;
 
 		accessible = gic->spi_owned[spi] | gic->vspi_mask[spi];
-		if (spi == gicv3_spi_word(GICV3_VIRT_MAX_ASSIGNED_INTID)) {
+		if ((GICV3_VIRT_MAX_ASSIGNED_INTID < GICV3_VIRT_MAX_INTID) &&
+		    (spi == gicv3_spi_word(GICV3_VIRT_MAX_ASSIGNED_INTID))) {
 			/* INTIDs from GICV3_VIRT_MAX_ASSIGNED_INTID are reserved. */
 			accessible &= gicv3_spi_mask(GICV3_VIRT_MAX_ASSIGNED_INTID) - 1U;
 		}
@@ -765,13 +805,18 @@ static uint32_t irq_scan_word(const struct gicv3_state *gic, uint32_t cpu,
 	return pending & accessible & enable & ~active;
 }
 
-/* Pop the lowest INTID from a scan word mask. */
-static uint32_t irq_scan_next(uint32_t *bits, size_t word)
+static uint32_t pop_lowest_bit(uint32_t *bits)
 {
 	uint32_t bit = (uint32_t)find_lsb_set(*bits) - 1U;
 
 	*bits &= *bits - 1U;
-	return ((uint32_t)word * GICV3_VIRT_PPI_COUNT) + bit;
+	return bit;
+}
+
+/* Pop the lowest INTID from a scan word mask. */
+static uint32_t irq_scan_next(uint32_t *bits, size_t word)
+{
+	return ((uint32_t)word * GICV3_VIRT_PPI_COUNT) + pop_lowest_bit(bits);
 }
 
 /*
@@ -783,8 +828,10 @@ static uint32_t irq_scan_next(uint32_t *bits, size_t word)
 static void inject_software_active(struct gicv3_state *gic, uint32_t index)
 {
 	struct gicv3_cpuif_state *state = &gicv3_cpu_data(gic, index)->cpuif;
+	uint32_t words = gic->spi_active_words | 1U;
 
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word, GICV3_IRQ_SCAN_ACTIVE);
 
 		while (bits != 0U) {
@@ -839,8 +886,10 @@ static uint32_t select_pending(const struct gicv3_state *gic, uint32_t index)
 {
 	uint32_t selected = GICV3_VIRT_MAX_INTID;
 	uint8_t selected_priority = GICV3_VIRT_IDLE_PRIORITY;
+	uint32_t words = gic->spi_pending_words | 1U;
 
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word,
 					      GICV3_IRQ_SCAN_INJECTABLE);
 
@@ -865,7 +914,10 @@ static uint8_t running_priority(const struct gicv3_cpuif_state *state);
 
 static bool irq_has_software_active(const struct gicv3_state *gic, uint32_t index)
 {
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	uint32_t words = gic->spi_active_words | 1U;
+
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word, GICV3_IRQ_SCAN_ACTIVE);
 
 		while (bits != 0U) {
@@ -918,13 +970,11 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 {
 	struct gicv3_cpu_state *cpu = gicv3_cpu_data(gic, index);
 	struct gicv3_cpuif_state *state = &cpu->cpuif;
-	uint8_t run_prio;
 	bool deliverable;
 
 	deliverable = gic->lifecycle &&
 		      ((gic->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) != 0U) &&
-		      ((cpu->gicr_waker &
-			(gicv3_bit32(1U) | gicv3_bit32(2U))) == 0U);
+		      ((cpu->gicr_waker & GICV3_VIRT_WAKER_SLEEP_MASK) == 0U);
 
 	/*
 	 * A disabled distributor group must retract every saved pending
@@ -973,7 +1023,6 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 	 * state, spilling an active-only software LR back to the distributor
 	 * shadow when needed so restored active state cannot starve delivery.
 	 */
-	run_prio = running_priority(state);
 	for (size_t injected = 0U; injected < (size_t)state->lr_count; injected++) {
 		uint32_t selected = select_pending(gic, index);
 		size_t slot;
@@ -989,7 +1038,8 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 			}
 		}
 		if (slot == (size_t)state->lr_count) {
-			if (irq_priority(gic, index, selected) >= run_prio) {
+			if (state->restored_lrs == 0U ||
+			    irq_priority(gic, index, selected) >= running_priority(state)) {
 				break;
 			}
 			slot = spill_software_active_lr(gic, index);
@@ -1071,30 +1121,9 @@ static uint8_t running_priority(const struct gicv3_cpuif_state *state)
 	return GICV3_VIRT_IDLE_PRIORITY;
 }
 
-int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
-			   enum gicv3_virt_sysreg reg, uint64_t *value)
+static int sysreg_read(const struct gicv3_cpuif_state *state,
+		       enum gicv3_virt_sysreg reg, uint64_t *value)
 {
-	struct gicv3_state *gic_state;
-	struct gicv3_cpuif_state *state;
-	k_spinlock_key_t key;
-	int ret = 0;
-
-	if ((gic == NULL) || (value == NULL) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
-		return -EINVAL;
-	}
-	gic_state = gicv3_data(gic);
-	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
-	key = k_spin_lock(&gic_state->lock);
-	if (state->resident) {
-		/*
-		 * The live CPU interface may already have changed ICC_PMR,
-		 * ICC_RPR and the active priorities.  A shadow read would return
-		 * stale values; the caller must save the vCPU first.
-		 */
-		k_spin_unlock(&gic_state->lock, key);
-		return -EBUSY;
-	}
 	switch (reg) {
 	case GICV3_VIRT_SYSREG_ICC_SRE:
 		*value = state->icc_sre_el1;
@@ -1168,34 +1197,14 @@ int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
 		*value = 0ULL;
 		break;
 	default:
-		ret = -EINVAL;
-		break;
-	}
-	k_spin_unlock(&gic_state->lock, key);
-	return ret;
-}
-
-int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
-			    enum gicv3_virt_sysreg reg, uint64_t value)
-{
-	struct gicv3_state *gic_state;
-	struct gicv3_cpuif_state *state;
-	k_spinlock_key_t key;
-	int ret = 0;
-
-	if ((gic == NULL) || ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
 		return -EINVAL;
 	}
-	gic_state = gicv3_data(gic);
-	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
-	key = k_spin_lock(&gic_state->lock);
-	if (state->resident) {
-		/* A standalone write would only update the shadow copy, which
-		 * the next save would overwrite with the live hardware value.
-		 */
-		k_spin_unlock(&gic_state->lock, key);
-		return -EBUSY;
-	}
+	return 0;
+}
+
+static int sysreg_write(struct gicv3_cpuif_state *state,
+			enum gicv3_virt_sysreg reg, uint64_t value)
+{
 	switch (reg) {
 	case GICV3_VIRT_SYSREG_ICC_SRE:
 		state->icc_sre_el1 = (value & GICV3_VIRT_ICC_SRE_DEFAULT) |
@@ -1267,11 +1276,75 @@ int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
 		state->ich_ap1r_el2[3] = value & 0xffffffffULL;
 		break;
 	default:
-		ret = -EINVAL;
-		break;
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int cpuif_sysreg(struct gicv3_virt_state *gic, uint32_t cpu, enum gicv3_virt_sysreg reg,
+			bool read, uint64_t *value, bool trap)
+{
+	struct gicv3_state *gic_state;
+	struct gicv3_cpuif_state *state;
+	k_spinlock_key_t key;
+	bool apr = reg >= GICV3_VIRT_SYSREG_ICC_AP0R0 && reg <= GICV3_VIRT_SYSREG_ICC_AP1R3;
+	int ret;
+
+	if (gic == NULL || value == NULL || (size_t)cpu >= gicv3_data(gic)->cpu_count) {
+		return -EINVAL;
+	}
+	gic_state = gicv3_data(gic);
+	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
+	key = k_spin_lock(&gic_state->lock);
+	if (state->resident) {
+		if (!trap || state->resident_cpu != arch_curr_cpu()->id ||
+		    state->resident_mpidr != read_mpidr_el1() ||
+		    (state->ich_hcr_el2 & ICH_HCR_EL2_TC_BIT) == 0U) {
+			k_spin_unlock(&gic_state->lock, key);
+			return -EBUSY;
+		}
+		/* IAR and EOI update active priorities without trapping. */
+		if (apr || reg == GICV3_VIRT_SYSREG_ICC_RPR) {
+			for (size_t i = 0U; i < state->apr_count; i++) {
+				state->ich_ap0r_el2[i] = ap0r_read(i);
+				state->ich_ap1r_el2[i] = ap1r_read(i);
+			}
+		} else {
+			state->ich_vmcr_el2 = read_sysreg(ICH_VMCR_EL2);
+		}
+	}
+	ret = read ? sysreg_read(state, reg, value) : sysreg_write(state, reg, *value);
+	if (state->resident && !read && ret == 0) {
+		if (apr) {
+			for (size_t i = 0U; i < state->apr_count; i++) {
+				ap0r_write(i, state->ich_ap0r_el2[i]);
+				ap1r_write(i, state->ich_ap1r_el2[i]);
+			}
+		} else if (reg != GICV3_VIRT_SYSREG_ICC_RPR) {
+			write_sysreg(guest_vmcr(state), ICH_VMCR_EL2);
+		}
+		barrier_isync_fence_full();
 	}
 	k_spin_unlock(&gic_state->lock, key);
 	return ret;
+}
+
+int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
+			   enum gicv3_virt_sysreg reg, uint64_t *value)
+{
+	return cpuif_sysreg(gic, cpu, reg, true, value, false);
+}
+
+int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
+			    enum gicv3_virt_sysreg reg, uint64_t value)
+{
+	return cpuif_sysreg(gic, cpu, reg, false, &value, false);
+}
+
+int gicv3_virt_sysreg_trap(struct gicv3_virt_state *gic, uint32_t cpu,
+			   enum gicv3_virt_sysreg reg, bool read, uint64_t *value)
+{
+	return cpuif_sysreg(gic, cpu, reg, read, value, true);
 }
 
 static uint8_t preemption_limit(const struct gicv3_cpuif_state *state)
@@ -1317,7 +1390,7 @@ bool gicv3_virt_cpu_has_pending(struct gicv3_virt_state *gic, uint32_t cpu)
 		goto out;
 	}
 	cpu_state = gicv3_cpu_data(gic_state, cpu);
-	if ((cpu_state->gicr_waker & (gicv3_bit32(1U) | gicv3_bit32(2U))) != 0U) {
+	if ((cpu_state->gicr_waker & GICV3_VIRT_WAKER_SLEEP_MASK) != 0U) {
 		goto out;
 	}
 
@@ -1440,10 +1513,9 @@ int gicv3_virt_cpuif_load(
 	host_state->lr_count = pe->caps.lr_count;
 	host_state->apr_count = pe->caps.apr_count;
 	read_host(host_state);
-	memcpy(state->loaded_lr_el2, state->ich_lr_el2,
-	       sizeof(state->loaded_lr_el2));
 	pe_maintenance_enable(state->maintenance_irq);
-	write_guest(state, host_state->icc_sre_el2);
+	write_guest(gicv3_cpu_data(gic_state, cpu), host_state->icc_sre_el2);
+	write_guest_lrs(gicv3_cpu_data(gic_state, cpu), host_state->ich_hcr_el2);
 	state->resident_mpidr = mpidr;
 	state->host_cookie = host_cookie_encode(host);
 	state->resident = true;
@@ -1460,23 +1532,23 @@ static void irq_set_pending(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.pending |= gicv3_bit32(irq);
 	} else if (gicv3_intid_is_spi(irq)) {
-		gic->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		gicv3_spi_set_pending(gic, irq);
 	} else {
 		/* Unused INTID range. */
 	}
 }
 
-int gicv3_virt_cpuif_save_released(
-	struct gicv3_virt_state *gic, uint32_t cpu,
-	const struct gicv3_virt_cpuif_host_state *host,
-	uint32_t *cleared_ppis, uint64_t *released_spis)
+static void reconcile_lrs(struct gicv3_state *gic_state, uint32_t cpu,
+			  uint32_t *cleared_ppis, uint64_t *released_spis);
+
+static int cpuif_update(struct gicv3_virt_state *gic, uint32_t cpu,
+			const struct gicv3_virt_cpuif_host_state *host,
+			uint32_t *cleared_ppis, uint64_t *released_spis, bool refill)
 {
 	const struct gicv3_host_state *host_state;
 	struct gicv3_state *gic_state;
 	struct gicv3_cpuif_state *state;
 	k_spinlock_key_t key;
-	uint32_t cleared = 0U;
-	uint64_t released = 0ULL;
 
 	if (released_spis != NULL) {
 		*released_spis = 0ULL;
@@ -1500,6 +1572,21 @@ int gicv3_virt_cpuif_save_released(
 		return -EINVAL;
 	}
 
+	if (refill) {
+		uint64_t old_hcr = state->ich_hcr_el2;
+
+		/* Spilling restored active LRs needs the live priorities from a full save. */
+		if (gic_state->sync_owner >= 0 || state->restored_lrs != 0U) {
+			k_spin_unlock(&gic_state->lock, key);
+			return -EAGAIN;
+		}
+		read_guest_lrs(state);
+		reconcile_lrs(gic_state, cpu, cleared_ppis, released_spis);
+		inject_pending(gic_state, cpu);
+		write_guest_lrs(gicv3_cpu_data(gic_state, cpu), old_hcr);
+		k_spin_unlock(&gic_state->lock, key);
+		return 0;
+	}
 	read_guest(state);
 	/*
 	 * The live list registers now belong to the Host again.  Retire the
@@ -1511,6 +1598,19 @@ int gicv3_virt_cpuif_save_released(
 	state->resident_mpidr = 0ULL;
 	cpuif_release_resident(state);
 	restore_host(host_state);
+	reconcile_lrs(gic_state, cpu, cleared_ppis, released_spis);
+	state->host_cookie = 0U;
+	k_spin_unlock(&gic_state->lock, key);
+	return 0;
+}
+
+static void reconcile_lrs(struct gicv3_state *gic_state, uint32_t cpu,
+			  uint32_t *cleared_ppis, uint64_t *released_spis)
+{
+	struct gicv3_cpuif_state *state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
+	uint32_t cleared = 0U;
+	uint64_t released = 0ULL;
+
 	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
 		uint64_t loaded = state->loaded_lr_el2[index];
 		uint64_t current = state->ich_lr_el2[index];
@@ -1523,6 +1623,11 @@ int gicv3_virt_cpuif_save_released(
 		bool loaded_active = (loaded & ICH_LR_EL2_STATE_ACTIVE) != 0ULL;
 		bool current_pending = (current & ICH_LR_EL2_STATE_PENDING) != 0ULL;
 		bool current_active = (current & ICH_LR_EL2_STATE_ACTIVE) != 0ULL;
+
+		/* Compare refill writes with the live LR, even for a repeated INTID. */
+		if (state->resident) {
+			state->loaded_lr_el2[index] = current;
+		}
 
 		/* A pending LR may have been acknowledged and reactivated in hardware. */
 		if (loaded_pending || !current_active) {
@@ -1622,17 +1727,56 @@ int gicv3_virt_cpuif_save_released(
 		}
 	}
 
-	state->host_cookie = 0U;
 	state->cancelled_ppis = 0U;
 	if (released_spis != NULL) {
 		*released_spis = released;
 	}
-	k_spin_unlock(&gic_state->lock, key);
-
 	if (cleared_ppis != NULL) {
 		*cleared_ppis = cleared;
 	}
-	return 0;
+}
+
+int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
+				     const struct gicv3_virt_cpuif_host_state *host,
+				     uint64_t *released_spis)
+{
+	return cpuif_update(gic, cpu, host, NULL, released_spis, true);
+}
+
+uint32_t gicv3_virt_cpuif_hw_lr_mask(struct gicv3_virt_state *gic, uint32_t cpu)
+{
+	const struct gicv3_state *gic_state;
+	const struct gicv3_cpuif_state *state;
+	uint32_t mask = 0U;
+
+	if (gic == NULL) {
+		return 0U;
+	}
+	gic_state = gicv3_data(gic);
+	if ((size_t)cpu >= gic_state->cpu_count) {
+		return 0U;
+	}
+	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
+	if (!state->resident) {
+		return 0U;
+	}
+	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
+		uint64_t lr = state->loaded_lr_el2[index];
+
+		if (((lr & ICH_LR_EL2_STATE_MASK) != 0ULL) &&
+		    ((lr & ICH_LR_EL2_HW) != 0ULL)) {
+			mask |= gicv3_bit32((uint32_t)index);
+		}
+	}
+	return mask;
+}
+
+int gicv3_virt_cpuif_save_released(
+	struct gicv3_virt_state *gic, uint32_t cpu,
+	const struct gicv3_virt_cpuif_host_state *host,
+	uint32_t *cleared_ppis, uint64_t *released_spis)
+{
+	return cpuif_update(gic, cpu, host, cleared_ppis, released_spis, false);
 }
 
 int gicv3_virt_cpuif_save(

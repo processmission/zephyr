@@ -17,14 +17,18 @@
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/internal/mm.h>
+#include <zephyr/kernel/smp.h>
 #include <zephyr/linker/linker-defs.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/barrier.h>
+#include <zephyr/sys/math_extras.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
 
 #include <kernel_arch_interface.h>
+#include <kernel_arch_func.h>
 #include <ksched.h>
+#include <ksmp.h>
 #include <mmu.h>
 
 #include <zephyr/zvisor/internal/arch.h>
@@ -35,7 +39,6 @@
 #include <zephyr/zvisor_generated.h>
 #include "arm64.h"
 #include "virq.h"
-#include "vtimer.h"
 
 LOG_MODULE_REGISTER(zvisor_arm64, CONFIG_ZVISOR_ARM64_LOG_LEVEL);
 
@@ -324,8 +327,7 @@ static void arm64_gic_maintenance_isr(const void *arg)
 
 static bool arm64_drop_acknowledged_irq(uint32_t intid)
 {
-	write_sysreg(intid, ICC_EOIR1_EL1);
-	write_sysreg(intid, ICC_DIR_EL1);
+	arm_gic_eoi(intid);
 	return true;
 }
 
@@ -342,8 +344,7 @@ static void arm64_dispatch_routed_irq(const struct zvisor_vm *vm, uint32_t irq_i
 		write_sysreg(irq_id, ICC_EOIR1_EL1);
 		zvisor_vcpu_wake(&vm->config->vcpus[routed_vcpu]);
 	} else {
-		write_sysreg(irq_id, ICC_EOIR1_EL1);
-		write_sysreg(irq_id, ICC_DIR_EL1);
+		arm_gic_eoi(irq_id);
 	}
 }
 
@@ -415,10 +416,14 @@ static void arm64_gic_host_irq_init(void)
 	arch_irq_unlock(key);
 }
 
-void zvisor_arch_secondary_cpu_init(void)
+#if defined(CONFIG_SMP)
+static void zvisor_arch_secondary_cpu_init(void)
 {
 	arm64_gic_cpu_prepare(arch_curr_cpu()->id);
 }
+
+K_SMP_CPU_INIT(zvisor_arch_secondary_cpu_init);
+#endif
 
 static void arm64_gic_guest_irq_prepare(const struct zvisor_vcpu *vcpu)
 {
@@ -774,6 +779,15 @@ void zvisor_arch_vm_dev_irq_notify(const struct zvisor_vm *vm)
 	k_spin_unlock(&vm->data->lock, key);
 }
 
+static void wake_other_vcpus(const struct zvisor_vm *vm, const struct zvisor_vcpu *current)
+{
+	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
+		if (&vm->config->vcpus[i] != current) {
+			zvisor_vcpu_wake(&vm->config->vcpus[i]);
+		}
+	}
+}
+
 static int update_device_irqs(const struct zvisor_vm *vm,
 			      const struct zvisor_vcpu *current)
 {
@@ -784,8 +798,7 @@ static int update_device_irqs(const struct zvisor_vm *vm,
 	uint64_t asserted;
 	int ret = 0;
 
-	if (!arch->dev_irq.has_irqs ||
-	    atomic_get(&arch->dev_irq.flags) == 0) {
+	if (atomic_get(&arch->dev_irq.flags) == 0) {
 		return 0;
 	}
 	/*
@@ -853,11 +866,7 @@ static int update_device_irqs(const struct zvisor_vm *vm,
 
 	arch->dev_irq.levels = levels;
 	if (asserted != 0U) {
-		for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-			if (&vm->config->vcpus[i] != current) {
-				zvisor_vcpu_wake(&vm->config->vcpus[i]);
-			}
-		}
+		wake_other_vcpus(vm, current);
 	}
 out:
 	if (ret != 0) {
@@ -871,6 +880,22 @@ out:
 int zvisor_arch_cpu_phys_to_logical(uint64_t phys, unsigned int *cpu)
 {
 	return arch_cpu_phys_to_logical(phys, cpu);
+}
+
+void zvisor_arch_cpu_kick(unsigned int cpu, bool reschedule)
+{
+#if defined(CONFIG_SMP) && defined(CONFIG_ARCH_HAS_DIRECTED_IPIS)
+	if (cpu < arch_num_cpus() && cpu != arch_curr_cpu()->id) {
+		if (reschedule) {
+			arch_sched_directed_ipi((uint32_t)BIT(cpu));
+		} else {
+			z_arm64_vcpu_kick(cpu);
+		}
+	}
+#else
+	ARG_UNUSED(cpu);
+	ARG_UNUSED(reschedule);
+#endif
 }
 
 void zvisor_arch_timer_cpu_set(unsigned int cpu)
@@ -1034,7 +1059,7 @@ int zvisor_arch_vm_create(const struct zvisor_vm *vm)
 	if (ret == 0) {
 		ret = gicv3_virt_configure(&arch->vgic.state, &vgic, boot_cpu);
 	}
-	if (ret == 0) {
+	if (ret == 0 && arch->dev_irq.has_irqs) {
 		ret = update_device_irqs(vm, NULL);
 	}
 	if (ret == 0) {
@@ -1093,6 +1118,25 @@ void zvisor_arch_vm_stop_notify(const struct zvisor_vm *vm)
 	arch = zvisor_vm_arch_data_get(vm);
 	if (arch == NULL) {
 		return;
+	}
+	if (vm->config->passthrough_count != 0U) {
+		k_spinlock_key_t key = k_spin_lock(&vm->data->lock);
+		bool stopping = vm->data->stop_requested;
+
+		k_spin_unlock(&vm->data->lock, key);
+		/*
+		 * Once route claims are closed, EOI of an asserted level SPI can
+		 * immediately retrigger and starve the vCPU that must acknowledge
+		 * stop. Mask delivery before waiting for vCPUs to leave the Guest.
+		 */
+		if (stopping) {
+			int ret = gicv3_virt_stop(&arch->vgic.state);
+
+			if (ret != 0) {
+				LOG_ERR("Failed to disable VM %u interrupt delivery (%d)",
+					vm->config->id, ret);
+			}
+		}
 	}
 	(void)k_mutex_lock(&arch->vgic.sync_lock, K_FOREVER);
 	(void)k_condvar_broadcast(&arch->vgic.sync_cond);
@@ -1227,6 +1271,175 @@ static void arm64_gic_timer_line(const struct zvisor_vcpu *vcpu, bool pending)
 				       ARM_TIMER_VIRTUAL_IRQ, pending);
 }
 
+static void wake_sgi_targets(const struct zvisor_vm *vm, uint64_t targets)
+{
+	while (targets != 0U) {
+		uint32_t cpu = (uint32_t)u64_count_trailing_zeros(targets);
+
+		zvisor_vcpu_wake(&vm->config->vcpus[cpu]);
+		targets &= targets - 1U;
+	}
+}
+
+/* Return true only after completing the instruction, including PC advancement. */
+static bool handle_resident_exit(const struct zvisor_vcpu *vcpu, struct zvisor_vcpu_arch *arch,
+				 uint64_t *targets)
+{
+	struct arm64_vcpu_context *ctx = &arch->ctx;
+
+	switch (GET_ESR_EC(ctx->exit.esr)) {
+	case ARM64_ESR_EC_HVC64:
+		return zvisor_arm64_psci_query(ctx);
+	case ARM64_ESR_EC_SYS64:
+		if (zvisor_arm64_sysreg_handle(ctx, &arch->gic, targets) == 0) {
+			return true;
+		}
+		return arm64_gic_sysreg_handle(ctx, &arch->gic) > 0;
+	case ARM64_ESR_EC_DABT_LOWER:
+		return zvisor_arm64_mmio_handle(vcpu, true) == ZVISOR_ARM64_MMIO_HANDLED;
+	default:
+		return false;
+	}
+}
+
+static bool resident_ack_kick(uint32_t *ack)
+{
+	k_spinlock_key_t key;
+
+	if (CONFIG_NUM_METAIRQ_PRIORITIES > 0 || z_arm64_sched_ipi_pending() ||
+	    k_spin_trylock(&_sched_spinlock, &key) != 0) {
+		return false;
+	}
+	/* On SMP the running thread is absent from its CPU's ready queue. */
+	if (z_is_thread_ready(_current) && !z_is_thread_halting(_current) &&
+	    !z_is_thread_queued(_current) && z_sched_slice_keeps_current(_current)) {
+		*ack = arm_gic_get_active();
+	}
+	z_sched_spinlock_unlock(key);
+	/* Check for coalesced Host work after the GIC consumed the pending bit. */
+	barrier_dsync_fence_full();
+	return *ack == SGI_SCHED_IPI && !z_arm64_sched_ipi_pending();
+}
+
+/* Leave any unconsumed IAR for Host dispatch after restoring the Host interface. */
+static bool handle_resident_irq(const struct zvisor_vcpu *vcpu,
+				const struct arm64_vcpu_gic *gic, uint32_t *ack)
+{
+	uint32_t hppir = (uint32_t)(read_sysreg(ICC_HPPIR1_EL1) & 0xffffffULL);
+
+	if (hppir == SGI_SCHED_IPI) {
+		if (zvisor_arch_vcpu_stop_requested(vcpu) || !resident_ack_kick(ack) ||
+		    !zvisor_arch_vcpu_ipi_clear(vcpu)) {
+			return false;
+		}
+		arm_gic_eoi(*ack);
+	} else {
+		const struct zvisor_vm *held_vm;
+		uint8_t held_vcpu;
+
+		if (!IS_ENABLED(CONFIG_GIC_V3_EOI_MODE) || !GIC_IS_SPI(hppir) ||
+		    !zvisor_irq_route_claim(hppir, &held_vm, &held_vcpu)) {
+			return false;
+		}
+		if (held_vm != vcpu->vm || held_vcpu != gic->cpu) {
+			zvisor_irq_route_release(held_vm);
+			return false;
+		}
+		*ack = arm_gic_get_active();
+		if (*ack != hppir || gicv3_virt_phy_irq_enter(gic->state, *ack, gic->cpu) != 0) {
+			zvisor_irq_route_release(held_vm);
+			return false;
+		}
+		/* The hardware LR owns deactivation after the physical priority drop. */
+		write_sysreg(*ack, ICC_EOIR1_EL1);
+		zvisor_irq_route_release(held_vm);
+	}
+	*ack = GIC_INTID_SPURIOUS;
+	return true;
+}
+
+static int run_resident(const struct zvisor_vcpu *vcpu, struct zvisor_vcpu_arch *arch,
+			struct zvisor_vm_arch *vm_arch, struct arm64_vcpu_gic_exit *gic_exit)
+{
+	struct arm64_vcpu_context *ctx = &arch->ctx;
+	struct arm64_vcpu_session session;
+	bool passthrough = vcpu->vm->config->passthrough_count != 0U;
+	uint32_t ack = GIC_INTID_SPURIOUS;
+	uint32_t hw_lrs;
+	int put_ret;
+	int ret;
+
+	ret = arm64_vcpu_load(&session, ctx, &arch->gic);
+	if (ret != 0) {
+		return ret;
+	}
+	/* Track only HW-backed passthrough LRs so software SGI EOIs stay resident. */
+	hw_lrs = passthrough ? gicv3_virt_cpuif_hw_lr_mask(arch->gic.state, arch->gic.cpu) : 0U;
+	for (;;) {
+		uint64_t targets = 0U;
+
+		ret = arm64_vcpu_run_once(&session, ctx);
+		/* Entry admission includes both stop flags and pending VM faults. */
+		if (ret != 0 || atomic_get(&vm_arch->vgic.sync_waiters) != 0 ||
+		    !zvisor_arch_vcpu_entry_allowed(vcpu)) {
+			break;
+		}
+		if (ctx->exit.type == ARM64_VCPU_EXIT_IRQ) {
+			uint64_t released;
+
+			if (!handle_resident_irq(vcpu, &arch->gic, &ack)) {
+				break;
+			}
+			ret = 1;
+			/* A stop, sync or device notification can share the consumed SGI. */
+			if (!zvisor_arch_vcpu_entry_allowed(vcpu) ||
+			    atomic_get(&vm_arch->vgic.sync_waiters) != 0 ||
+			    (vm_arch->dev_irq.has_irqs &&
+			     atomic_get(&vm_arch->dev_irq.flags) != 0) ||
+			    gicv3_virt_cpuif_refill_resident(arch->gic.state, arch->gic.cpu,
+							     session.host_gic, &released) != 0) {
+				break;
+			}
+			if (released != 0U) {
+				wake_other_vcpus(vcpu->vm, vcpu);
+			}
+			if (passthrough) {
+				hw_lrs = gicv3_virt_cpuif_hw_lr_mask(arch->gic.state,
+								     arch->gic.cpu);
+			}
+		} else if (ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
+			   (hw_lrs != 0U &&
+			    (read_sysreg(ICH_ELRSR_EL2) & (uint64_t)hw_lrs) != 0ULL) ||
+			   !handle_resident_exit(vcpu, arch, &targets)) {
+			break;
+		}
+		ret = 1;
+		if (targets != 0U) {
+			uint64_t self = BIT64(arch->gic.cpu);
+
+			wake_sgi_targets(vcpu->vm, targets & ~self);
+			if ((targets & self) != 0U) {
+				/* Refill local list registers before resuming a self-SGI. */
+				break;
+			}
+		}
+		/* A latched timer masks its physical PPI until the line drops. */
+		if (arm64_vtimer_pending(&arch->vtimer) ||
+		    arm64_vtimer_irq_asserted(read_cntv_ctl_el0())) {
+			break;
+		}
+	}
+	put_ret = arm64_vcpu_put(&session, ctx, &arch->gic, gic_exit);
+	if (ack != GIC_INTID_SPURIOUS && arm64_vgic_handle_irq(ack)) {
+		/* The outer IRQ lock still protects the acknowledged INTID. */
+		ret = 1;
+	}
+	if (put_ret != 0) {
+		return put_ret;
+	}
+	return ret != 0 ? ret : arm64_gic_sysreg_handle(ctx, &arch->gic);
+}
+
 int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			 enum zvisor_exit_reason *reason)
 {
@@ -1244,12 +1457,6 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 	    !zvisor_arm64_vm_arch(vcpu->vm)->stage2.finished) {
 		return -EINVAL;
 	}
-	/*
-	 * Exceptions nested deeper than the bounded per-CPU FP/SIMD slots
-	 * cannot preserve the interrupted state.
-	 */
-	__ASSERT(arch_curr_cpu()->arch.nested_fp_overflow == 0U,
-		 "nested exception FP/SIMD slots exhausted");
 	vm = vcpu->vm;
 	vm_arch = zvisor_arm64_vm_arch(vm);
 	arch = zvisor_arm64_vcpu_arch(vcpu);
@@ -1264,13 +1471,15 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 		struct arm64_vcpu_gic_exit gic_exit;
 		uint32_t exception;
 
-		if (!zvisor_arch_vcpu_entry_allowed(vcpu)) {
-			*reason = ZVISOR_EXIT_IRQ;
-			return 0;
-		}
-		ret = update_device_irqs(vm, vcpu);
-		if (ret != 0) {
-			return ret;
+		if (vm_arch->dev_irq.has_irqs) {
+			if (!zvisor_arch_vcpu_entry_allowed(vcpu)) {
+				*reason = ZVISOR_EXIT_IRQ;
+				return 0;
+			}
+			ret = update_device_irqs(vm, vcpu);
+			if (ret != 0) {
+				return ret;
+			}
 		}
 		/*
 		 * Check with IRQs masked so a lifecycle IPI cannot be consumed
@@ -1282,11 +1491,10 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			*reason = ZVISOR_EXIT_IRQ;
 			return 0;
 		}
-		if (zvisor_arch_vcpu_ipi_clear(vcpu) && ipi_retries < 2U) {
-			/* The IPI may have been consumed before the device and
-			 * vGIC state was sampled. Re-sample the pending state
-			 * up to a small bound so repeated cross-CPU wakeups
-			 * cannot starve Guest entry.
+		if (zvisor_arch_vcpu_ipi_clear(vcpu) && vm_arch->dev_irq.has_irqs &&
+		    atomic_get(&vm_arch->dev_irq.flags) != 0 && ipi_retries < 2U) {
+			/* Only device levels were sampled before masking IRQs.
+			 * The GIC samples pending interrupts during load below.
 			 */
 			ipi_retries++;
 			arch_irq_unlock(lock_key);
@@ -1294,7 +1502,7 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 		}
 		ipi_retries = 0U;
 		arm64_gic_guest_irq_prepare(vcpu);
-		ret = arm64_vcpu_enter(ctx, &arch->gic, &gic_exit);
+		ret = run_resident(vcpu, arch, vm_arch, &gic_exit);
 		arch_irq_unlock(lock_key);
 		/*
 		 * The CPU interface state is released now. Wake MMIO waiters
@@ -1329,11 +1537,7 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			return ret;
 		}
 		if (gic_exit.released_spis != 0U) {
-			for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-				if (&vm->config->vcpus[i] != vcpu) {
-					zvisor_vcpu_wake(&vm->config->vcpus[i]);
-				}
-			}
+			wake_other_vcpus(vm, vcpu);
 		}
 		/*
 		 * Publish a timer line change made by CNTV_CTL even when the
@@ -1350,14 +1554,8 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 		default:
 			break;
 		}
-		if (ret > 0) {
-			/* A trapped system register was emulated: re-enter. */
-			continue;
-		}
 		if (ctx->exit.type == ARM64_VCPU_EXIT_IRQ) {
-			bool handled = arm64_vgic_guest_irq_exit();
-
-			if (handled) {
+			if (ret > 0 || arm64_vgic_guest_irq_exit()) {
 				/*
 				 * A Host ISR may have woken a higher-priority
 				 * thread on this CPU. Re-evaluate scheduling
@@ -1369,6 +1567,10 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			/* Leave Host-owned interrupts pending for the ISR path. */
 			*reason = ZVISOR_EXIT_IRQ;
 			return 0;
+		}
+		if (ret > 0) {
+			/* The last synchronous exit was already emulated. */
+			continue;
 		}
 
 		exception = GET_ESR_EC(ctx->exit.esr);
@@ -1389,11 +1591,7 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 					ctx->pc);
 				return ret;
 			}
-			for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
-				if ((wake_cpus & BIT64(i)) != 0ULL) {
-					zvisor_vcpu_wake(&vm->config->vcpus[i]);
-				}
-			}
+			wake_sgi_targets(vm, wake_cpus);
 			continue;
 		}
 		if (ctx->exit.type == ARM64_VCPU_EXIT_SYNC &&
@@ -1408,7 +1606,7 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			continue;
 		}
 
-		mmio_result = zvisor_arm64_mmio_handle(vcpu);
+		mmio_result = zvisor_arm64_mmio_handle(vcpu, false);
 		if (mmio_result != ZVISOR_ARM64_MMIO_HANDLED) {
 			if (mmio_result == ZVISOR_ARM64_MMIO_FAILED &&
 			    zvisor_arch_vcpu_stop_requested(vcpu)) {

@@ -14,9 +14,9 @@ if(CONFIG_ARM64_VCPU)
     INCLUDES ${ZEPHYR_BASE}/arch/common/include
     DEPENDS heap_constants
   )
-  zephyr_library_sources(switch.c switch.S sysreg.c)
-endif()
-
-if(CONFIG_ZVISOR_ARM64)
-  zephyr_library_sources(arm64.c virq.c trap.c mmio.c psci.c)
+  zephyr_library_sources(
+    switch.c
+    switch.S
+    sysreg.c
+  )
 endif()

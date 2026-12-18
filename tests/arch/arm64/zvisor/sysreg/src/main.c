@@ -18,7 +18,7 @@
 #include <zephyr/sys/util.h>
 #include <zephyr/ztest.h>
 
-#include "zvisor/arm64.h"
+#include "zvisor/switch.h"
 
 /* SPIs that no qemu_cortex_a53 device drives. */
 #define IRQ_DISPATCH_TEST_IRQ 200U

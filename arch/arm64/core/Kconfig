@@ -405,11 +405,9 @@ config ARM64_KERNEL_EL2
 	  virtualization state and guest operating systems run at lower
 	  exception levels.
 
-	  The EL1 vCPU backend preserves FP/SIMD state eagerly across every
-	  exception and thread switch so the Guest can own CPACR_EL1 without
-	  entering lazy FPU tracking. The preserved state is kept in the thread
-	  and per-CPU contexts, so an exception frame keeps the same size as
-	  an EL1 frame.
+	  When CONFIG_ARM64_VCPU is enabled, the EL2 host shares FP/SIMD state
+	  lazily through CONFIG_FPU_SHARING and CPTR_EL2.TFP, flushing the local
+	  host FP state before guest entry so guests can own CPACR_EL1 safely.
 
 	  This option does not provide stage-2 translation or guest entry by
 	  itself. Architecture backends still need to implement those pieces

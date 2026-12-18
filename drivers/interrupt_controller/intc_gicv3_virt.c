@@ -15,11 +15,16 @@
 #include "intc_gicv3_priv.h"
 #include "intc_gicv3_virt_priv.h"
 
-BUILD_ASSERT(sizeof(struct gicv3_state) <= sizeof(((struct gicv3_virt_state *)NULL)->opaque));
-BUILD_ASSERT(sizeof(struct gicv3_cpu_state) <=
-	     sizeof(((struct gicv3_virt_cpu_state *)NULL)->opaque));
-BUILD_ASSERT(sizeof(struct gicv3_host_state) <=
-	     sizeof(((struct gicv3_virt_cpuif_host_state *)NULL)->opaque));
+BUILD_ASSERT((GICV3_VIRT_MAX_INTID >= GICV3_VIRT_IRQ_COUNT) &&
+	     (GICV3_VIRT_MAX_INTID <= 1024U) &&
+	     ((GICV3_VIRT_MAX_INTID % (uint32_t)GIC_NUM_INTR_PER_REG) == 0U),
+	     "CONFIG_GIC_V3_VIRT_MAX_INTID must be a multiple of 32 in 64..1024");
+BUILD_ASSERT(sizeof(struct gicv3_virt_state) >= sizeof(struct gicv3_state));
+BUILD_ASSERT((sizeof(struct gicv3_virt_state) - sizeof(struct gicv3_state)) <=
+	     (4U * sizeof(uint64_t)));
+BUILD_ASSERT(sizeof(struct gicv3_virt_cpu_state) >= sizeof(struct gicv3_cpu_state));
+BUILD_ASSERT(sizeof(struct gicv3_virt_cpuif_host_state) >=
+	     sizeof(struct gicv3_host_state));
 
 bool gicv3_any_resident(const struct gicv3_state *gic)
 {
@@ -39,6 +44,8 @@ static void bank_reset(struct gicv3_irq_bank *bank)
 
 static void spi_reset_locked(struct gicv3_state *gic)
 {
+	gic->spi_pending_words = 0U;
+	gic->spi_active_words = 0U;
 	for (size_t word = 0U; word < GICV3_VIRT_MAX_SPI_WORDS; word++) {
 		gic->spi_enable[word] = 0U;
 		gic->spi_pending[word] = 0U;
@@ -175,7 +182,7 @@ static int cpu_reset_locked(struct gicv3_state *gic, uint32_t index, bool preser
 			    ((lr & ICH_LR_EL2_STATE_PENDING) != 0ULL) &&
 			    ((state->level_lrs & gicv3_bit32((uint32_t)slot)) == 0U) &&
 			    gicv3_intid_is_spi(irq)) {
-				gic->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+				gicv3_spi_set_pending(gic, irq);
 			}
 		}
 	}
@@ -209,194 +216,14 @@ static int cpu_reset_locked(struct gicv3_state *gic, uint32_t index, bool preser
 	return ret;
 }
 
-/* The physical distributor is shared by every VM vGIC instance. */
-static k_spinlock_key_t phys_lock(void)
-{
-	return arm_gic_dist_cfg_lock();
-}
-static void phys_unlock(k_spinlock_key_t key)
-{
-	arm_gic_dist_cfg_unlock(key);
-}
-
-#if defined(CONFIG_GIC_V3_VIRT_TEST_HOOKS)
-/*
- * Test hook: observe writes to the physical distributor without changing
- * production behaviour.  A test provides a strong definition that records the
- * offset; the default implementation does nothing.
- */
-__weak void gicv3_dist_write_hook(uint32_t offset, uint32_t value)
-{
-	ARG_UNUSED(offset);
-	ARG_UNUSED(value);
-}
-#endif /* CONFIG_GIC_V3_VIRT_TEST_HOOKS */
-
-static inline mem_addr_t gicd_reg_addr(uint32_t offset)
-{
-	return (mem_addr_t)GIC_DIST_BASE + (mem_addr_t)offset;
-}
-
-static inline uint32_t gicd_spi_reg_offset(uint32_t base, size_t word)
-{
-	return base + (((uint32_t)word + 1U) * 4U);
-}
-
-static inline mem_addr_t gicd_irouter_addr(uint32_t intid)
-{
-	return (mem_addr_t)GIC_DIST_BASE + (mem_addr_t)GIC_DIST_IROUTER +
-	       ((mem_addr_t)intid * (mem_addr_t)8U);
-}
-
-static void gicd_write(uint32_t offset, uint32_t value)
-{
-#if defined(CONFIG_GIC_V3_VIRT_TEST_HOOKS)
-	gicv3_dist_write_hook(offset, value);
-#endif
-	sys_write32(value, gicd_reg_addr(offset));
-}
-
-static uint32_t gicd_read(uint32_t offset)
-{
-	return sys_read32(gicd_reg_addr(offset));
-}
-
-static void gicd_wait_rwp(void)
-{
-	while ((gicd_read(0U) & gicv3_bit32((uint32_t)GICD_CTLR_RWP)) != 0U) {
-		;
-	}
-}
-
-static void spi_phys_set_enable_locked(uint32_t intid, bool enable)
-{
-	uint32_t mask = gicv3_spi_mask(intid);
-	size_t word = gicv3_spi_word(intid);
-
-	if (enable) {
-		gicd_write(gicd_spi_reg_offset(GICV3_VIRT_GICD_ISENABLER, word), mask);
-	} else {
-		gicd_write(gicd_spi_reg_offset(GICV3_VIRT_GICD_ICENABLER, word), mask);
-	}
-}
-
-static void spi_phys_clear_locked(uint32_t intid)
-{
-	uint32_t mask = gicv3_spi_mask(intid);
-	size_t word = gicv3_spi_word(intid);
-
-	gicd_write(gicd_spi_reg_offset(GICV3_VIRT_GICD_ICPENDR, word), mask);
-	gicd_write(gicd_spi_reg_offset(GICV3_VIRT_GICD_ICACTIVER, word), mask);
-}
-
-void gicv3_spi_physical_write_bits_locked(const struct gicv3_state *gic,
-					  size_t word, uint32_t offset,
-					  uint32_t mask)
-{
-	k_spinlock_key_t key;
-	uint32_t owned;
-
-	if (!gic->physical) {
-		return;
-	}
-	owned = mask & gic->spi_owned[word];
-	if (owned == 0U) {
-		return;
-	}
-	key = phys_lock();
-	gicd_write(gicd_spi_reg_offset(offset, word), owned);
-	phys_unlock(key);
-}
-
-uint32_t gicv3_spi_physical_read_bits_locked(const struct gicv3_state *gic,
-					     size_t word, uint32_t offset)
-{
-	k_spinlock_key_t key;
-	uint32_t value;
-
-	if (!gic->physical) {
-		return 0U;
-	}
-	key = phys_lock();
-	value = gicd_read(gicd_spi_reg_offset(offset, word));
-	phys_unlock(key);
-	return value & gic->spi_owned[word];
-}
-
-static void phys_save_one_locked(struct gicv3_state *gic, uint32_t intid)
-{
-	struct gicv3_phys_saved *saved;
-	size_t word = gicv3_spi_word(intid);
-	uint32_t mask = gicv3_spi_mask(intid);
-
-	for (size_t i = 0U; i < gic->phys_saved_count; i++) {
-		if (gic->phys_saved[i].valid &&
-		    (gic->phys_saved[i].intid == intid)) {
-			return;
-		}
-	}
-	if (gic->phys_saved_count >= ARRAY_SIZE(gic->phys_saved)) {
-		return;
-	}
-	saved = &gic->phys_saved[gic->phys_saved_count++];
-	saved->intid = intid;
-	saved->group = sys_read32(gicd_reg_addr(
-		gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPR, word)));
-	saved->groupmod = sys_read32(gicd_reg_addr(
-		gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPMODR, word)));
-	saved->icfgr = sys_read32(gicd_reg_addr(
-		GICV3_VIRT_GICD_ICFGR + ((intid / 16U) * 4U)));
-	saved->route = sys_read64(gicd_irouter_addr(intid));
-	saved->priority = sys_read8(gicd_reg_addr(
-		GICV3_VIRT_GICD_IPRIORITYR + intid));
-	saved->enabled =
-		(sys_read32(gicd_reg_addr(
-			gicd_spi_reg_offset(GICV3_VIRT_GICD_ISENABLER, word))) &
-		 mask) != 0U;
-	saved->valid = true;
-}
-
-static void phys_restore_one_locked(const struct gicv3_phys_saved *saved)
-{
-	uint32_t intid = saved->intid;
-	size_t word = gicv3_spi_word(intid);
-	uint32_t mask = gicv3_spi_mask(intid);
-	uint32_t shift = (intid % 16U) * 2U;
-	uint32_t igroupr_off = gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPR, word);
-	uint32_t igroupmodr_off = gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPMODR, word);
-	uint32_t icfgr_off = GICV3_VIRT_GICD_ICFGR + ((intid / 16U) * 4U);
-	uint32_t value;
-
-	spi_phys_set_enable_locked(intid, false);
-	gicd_wait_rwp();
-	spi_phys_clear_locked(intid);
-
-	value = sys_read32(gicd_reg_addr(igroupr_off));
-	value = (value & ~mask) | (saved->group & mask);
-	sys_write32(value, gicd_reg_addr(igroupr_off));
-	value = sys_read32(gicd_reg_addr(igroupmodr_off));
-	value = (value & ~mask) | (saved->groupmod & mask);
-	sys_write32(value, gicd_reg_addr(igroupmodr_off));
-	value = sys_read32(gicd_reg_addr(icfgr_off));
-	value &= ~(3U << shift);
-	value |= (saved->icfgr & (3U << shift));
-	sys_write32(value, gicd_reg_addr(icfgr_off));
-	sys_write8(saved->priority,
-		   gicd_reg_addr(GICV3_VIRT_GICD_IPRIORITYR + intid));
-	sys_write64(saved->route, gicd_irouter_addr(intid));
-	if (saved->enabled) {
-		spi_phys_set_enable_locked(intid, true);
-	}
-}
-
 uint64_t gicv3_affinity_to_irouter(uint64_t affinity)
 {
-	return affinity & (GENMASK64(39, 32) | GENMASK64(23, 0));
+	return affinity & (uint64_t)MPIDR_AFF_MASK;
 }
 
 uint64_t gicv3_irouter_to_affinity(uint64_t route)
 {
-	return route & (GENMASK64(39, 32) | GENMASK64(23, 0));
+	return route & (uint64_t)MPIDR_AFF_MASK;
 }
 
 int32_t gicv3_affinity_to_vcpu_locked(const struct gicv3_state *gic,
@@ -420,12 +247,213 @@ int32_t gicv3_affinity_to_vcpu_locked(const struct gicv3_state *gic,
 	return -1;
 }
 
+/*
+ * Physical GICD access boundary for passthrough SPIs.
+ *
+ * All physical distributor register accesses are confined to this section,
+ * serialized by arm_gic_dist_cfg_lock() from intc_gicv3.c and using shared
+ * GIC_DIST_*, ICFGR, IPRIORITYR, IROUTER, and RWP definitions.
+ */
+
+#if defined(CONFIG_GIC_V3_VIRT_TEST_HOOKS)
+/*
+ * Test hook: observe writes to the physical distributor without changing
+ * production behaviour.  A test provides a strong definition that records the
+ * offset; the default implementation does nothing.
+ */
+__weak void gicv3_dist_write_hook(uint32_t offset, uint32_t value)
+{
+	ARG_UNUSED(offset);
+	ARG_UNUSED(value);
+}
+#endif /* CONFIG_GIC_V3_VIRT_TEST_HOOKS */
+
+static inline uint32_t gicd_phys_spi_offset(uint32_t base, size_t word)
+{
+	return base + (((uint32_t)word + 1U) * (uint32_t)sizeof(uint32_t));
+}
+
+static inline uint32_t gicd_phys_icfgr_offset(uint32_t intid)
+{
+	return (uint32_t)ICFGR(0U, intid / (uint32_t)GIC_NUM_CFG_PER_REG);
+}
+
+static void gicd_phys_write32(uint32_t offset, uint32_t value)
+{
+#if defined(CONFIG_GIC_V3_VIRT_TEST_HOOKS)
+	gicv3_dist_write_hook(offset, value);
+#endif
+	sys_write32(value, (mem_addr_t)GIC_DIST_BASE + (mem_addr_t)offset);
+}
+
+static uint32_t gicd_phys_read32(uint32_t offset)
+{
+	return sys_read32((mem_addr_t)GIC_DIST_BASE + (mem_addr_t)offset);
+}
+
+static void spi_phys_set_enable_locked(uint32_t intid, bool enable)
+{
+	uint32_t mask = gicv3_spi_mask(intid);
+	size_t word = gicv3_spi_word(intid);
+	uint32_t base = enable ? (uint32_t)GIC_DIST_ISENABLER :
+				 (uint32_t)GIC_DIST_ICENABLER;
+
+	gicd_phys_write32(gicd_phys_spi_offset(base, word), mask);
+}
+
+static void spi_phys_clear_word_locked(size_t word, uint32_t mask)
+{
+	if (mask == 0U) {
+		return;
+	}
+	gicd_phys_write32(gicd_phys_spi_offset((uint32_t)GIC_DIST_ICPENDR, word), mask);
+	gicd_phys_write32(gicd_phys_spi_offset((uint32_t)GIC_DIST_ICACTIVER, word), mask);
+}
+
+static void spi_phys_write_word_locked(const struct gicv3_state *gic,
+				       size_t word, uint32_t base,
+				       uint32_t mask)
+{
+	k_spinlock_key_t key;
+	uint32_t owned;
+
+	if (!gic->physical) {
+		return;
+	}
+	owned = mask & gic->spi_owned[word];
+	if (owned == 0U) {
+		return;
+	}
+	key = arm_gic_dist_cfg_lock();
+	gicd_phys_write32(gicd_phys_spi_offset(base, word), owned);
+	arm_gic_dist_cfg_unlock(key);
+}
+
+void gicv3_spi_physical_set_pending_word_locked(const struct gicv3_state *gic,
+						size_t word, uint32_t mask)
+{
+	spi_phys_write_word_locked(gic, word, (uint32_t)GIC_DIST_ISPENDR, mask);
+}
+
+void gicv3_spi_physical_clear_pending_word_locked(const struct gicv3_state *gic,
+						  size_t word, uint32_t mask)
+{
+	spi_phys_write_word_locked(gic, word, (uint32_t)GIC_DIST_ICPENDR, mask);
+}
+
+void gicv3_spi_physical_set_active_word_locked(const struct gicv3_state *gic,
+					       size_t word, uint32_t mask)
+{
+	spi_phys_write_word_locked(gic, word, (uint32_t)GIC_DIST_ISACTIVER, mask);
+}
+
+uint32_t gicv3_spi_physical_pending_word_locked(const struct gicv3_state *gic,
+						size_t word)
+{
+	k_spinlock_key_t key;
+	uint32_t value;
+
+	if (!gic->physical) {
+		return 0U;
+	}
+	key = arm_gic_dist_cfg_lock();
+	value = gicd_phys_read32(gicd_phys_spi_offset((uint32_t)GIC_DIST_ISPENDR, word));
+	arm_gic_dist_cfg_unlock(key);
+	return value & gic->spi_owned[word];
+}
+
+static uint8_t spi_phys_read_trigger_mode(uint32_t intid)
+{
+	k_spinlock_key_t key = arm_gic_dist_cfg_lock();
+	uint32_t shift = (intid % (uint32_t)GIC_NUM_CFG_PER_REG) * 2U;
+	uint32_t icfgr = gicd_phys_read32(gicd_phys_icfgr_offset(intid));
+
+	arm_gic_dist_cfg_unlock(key);
+	return (uint8_t)((icfgr >> shift) & (uint32_t)GICD_ICFGR_MASK);
+}
+
+static void phys_save_one_locked(struct gicv3_state *gic, uint32_t intid)
+{
+	struct gicv3_phys_saved *saved;
+	size_t word = gicv3_spi_word(intid);
+	uint32_t mask = gicv3_spi_mask(intid);
+
+	for (size_t i = 0U; i < gic->phys_saved_count; i++) {
+		if (gic->phys_saved[i].valid &&
+		    (gic->phys_saved[i].intid == intid)) {
+			return;
+		}
+	}
+	if (gic->phys_saved_count >= ARRAY_SIZE(gic->phys_saved)) {
+		return;
+	}
+	saved = &gic->phys_saved[gic->phys_saved_count++];
+	saved->intid = intid;
+	saved->group = gicd_phys_read32(
+		gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPR, word));
+	saved->groupmod = gicd_phys_read32(
+		gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPMODR, word));
+	saved->icfgr = gicd_phys_read32(gicd_phys_icfgr_offset(intid));
+	saved->route = sys_read64((mem_addr_t)IROUTER(GIC_DIST_BASE, intid));
+	saved->priority = sys_read8((mem_addr_t)IPRIORITYR(GIC_DIST_BASE, intid));
+	saved->enabled =
+		(gicd_phys_read32(
+			gicd_phys_spi_offset((uint32_t)GIC_DIST_ISENABLER, word)) &
+		 mask) != 0U;
+	saved->valid = true;
+}
+
+static void spi_phys_save_owners(struct gicv3_state *gic,
+				 const struct gicv3_virt_spi_owner *spis,
+				 size_t spi_count)
+{
+	k_spinlock_key_t key = arm_gic_dist_cfg_lock();
+
+	for (size_t i = 0U; i < spi_count; i++) {
+		phys_save_one_locked(gic, spis[i].host_irq);
+	}
+	arm_gic_dist_cfg_unlock(key);
+}
+
+static void phys_restore_one_locked(const struct gicv3_phys_saved *saved)
+{
+	uint32_t intid = saved->intid;
+	size_t word = gicv3_spi_word(intid);
+	uint32_t mask = gicv3_spi_mask(intid);
+	uint32_t shift = (intid % (uint32_t)GIC_NUM_CFG_PER_REG) * 2U;
+	uint32_t cfg_mask = (uint32_t)GICD_ICFGR_MASK << shift;
+	uint32_t igroupr_off = gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPR, word);
+	uint32_t igroupmodr_off = gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPMODR, word);
+	uint32_t icfgr_off = gicd_phys_icfgr_offset(intid);
+	uint32_t value;
+
+	spi_phys_set_enable_locked(intid, false);
+	arm_gic_dist_wait_rwp();
+	spi_phys_clear_word_locked(word, mask);
+
+	value = gicd_phys_read32(igroupr_off);
+	value = (value & ~mask) | (saved->group & mask);
+	gicd_phys_write32(igroupr_off, value);
+	value = gicd_phys_read32(igroupmodr_off);
+	value = (value & ~mask) | (saved->groupmod & mask);
+	gicd_phys_write32(igroupmodr_off, value);
+	value = gicd_phys_read32(icfgr_off);
+	value = (value & ~cfg_mask) | (saved->icfgr & cfg_mask);
+	gicd_phys_write32(icfgr_off, value);
+	sys_write8(saved->priority, (mem_addr_t)IPRIORITYR(GIC_DIST_BASE, intid));
+	sys_write64(saved->route, (mem_addr_t)IROUTER(GIC_DIST_BASE, intid));
+	if (saved->enabled) {
+		spi_phys_set_enable_locked(intid, true);
+	}
+}
+
 static void spi_phys_configure_locked(struct gicv3_state *gic,
 				      uint32_t intid)
 {
 	size_t word;
 	uint32_t mask;
 	uint32_t shift;
+	uint32_t cfg_mask;
 	uint32_t cfg;
 	uint32_t group;
 	uint32_t groupmod;
@@ -440,31 +468,27 @@ static void spi_phys_configure_locked(struct gicv3_state *gic,
 
 	word = gicv3_spi_word(intid);
 	mask = gicv3_spi_mask(intid);
-	igroupr_off = gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPR, word);
-	igroupmodr_off = gicd_spi_reg_offset(GICV3_VIRT_GICD_IGROUPMODR, word);
-	icfgr_off = GICV3_VIRT_GICD_ICFGR + ((intid / 16U) * 4U);
+	igroupr_off = gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPR, word);
+	igroupmodr_off = gicd_phys_spi_offset((uint32_t)GIC_DIST_IGROUPMODR, word);
+	icfgr_off = gicd_phys_icfgr_offset(intid);
 
-	group = sys_read32(gicd_reg_addr(igroupr_off));
-	groupmod = sys_read32(gicd_reg_addr(igroupmodr_off));
-
-	group = (group & ~mask) | mask;
-	groupmod &= ~mask;
-	sys_write32(group, gicd_reg_addr(igroupr_off));
-	sys_write32(groupmod, gicd_reg_addr(igroupmodr_off));
+	group = gicd_phys_read32(igroupr_off) | mask;
+	groupmod = gicd_phys_read32(igroupmodr_off) & ~mask;
+	gicd_phys_write32(igroupr_off, group);
+	gicd_phys_write32(igroupmodr_off, groupmod);
 	/* Keep physical SPI priority at the Host-validated value for ISR isolation. */
 	sys_write8(gic->spi_init_priority[intid],
-		   gicd_reg_addr(GICV3_VIRT_GICD_IPRIORITYR + intid));
-	shift = (intid % 16U) * 2U;
-	cfg = sys_read32(gicd_reg_addr(icfgr_off));
-	cfg &= ~(3U << shift);
-	cfg |= ((uint32_t)gic->spi_config[intid] & 3U) << shift;
-	sys_write32(cfg, gicd_reg_addr(icfgr_off));
+		   (mem_addr_t)IPRIORITYR(GIC_DIST_BASE, intid));
+	shift = (intid % (uint32_t)GIC_NUM_CFG_PER_REG) * 2U;
+	cfg_mask = (uint32_t)GICD_ICFGR_MASK << shift;
+	cfg = gicd_phys_read32(icfgr_off);
+	cfg = (cfg & ~cfg_mask) |
+	      (((uint32_t)gic->spi_config[intid] & (uint32_t)GICD_ICFGR_MASK) << shift);
+	gicd_phys_write32(icfgr_off, cfg);
 
 	cpu = gicv3_affinity_to_vcpu_locked(gic, gic->spi_route[intid]);
 	if (cpu >= 0) {
-		sys_write64(gicv3_affinity_to_irouter(
-				    gic->phys_affinity[cpu]),
-			    gicd_irouter_addr(intid));
+		arm_gic_irq_set_affinity(intid, gic->phys_affinity[cpu]);
 	}
 }
 
@@ -476,38 +500,45 @@ void gicv3_spi_physical_configure_locked(struct gicv3_state *gic,
 	if (!gic->physical || !gicv3_spi_owned(gic, intid)) {
 		return;
 	}
-	key = phys_lock();
+	key = arm_gic_dist_cfg_lock();
 	spi_phys_configure_locked(gic, intid);
-	phys_unlock(key);
-}
-
-static bool spi_phys_should_enable_locked(const struct gicv3_state *gic,
-					  uint32_t intid)
-{
-	return gic->lifecycle &&
-	       ((gic->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) != 0U) &&
-	       ((gic->spi_enable[gicv3_spi_word(intid)] &
-		 gicv3_spi_mask(intid)) != 0U);
+	arm_gic_dist_cfg_unlock(key);
 }
 
 void gicv3_spi_physical_sync_locked(struct gicv3_state *gic)
 {
 	k_spinlock_key_t key;
+	bool dist_active;
 
 	if (!gic->physical) {
 		return;
 	}
-	key = phys_lock();
-	for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-	     intid < GICV3_VIRT_MAX_INTID; intid++) {
-		if (!gicv3_spi_owned(gic, intid)) {
+	dist_active = gic->lifecycle &&
+		      ((gic->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) != 0U);
+	key = arm_gic_dist_cfg_lock();
+	for (size_t word = 0U; word < GICV3_VIRT_MAX_SPI_WORDS; word++) {
+		uint32_t owned = gic->spi_owned[word];
+		uint32_t enable_bits;
+		uint32_t disable_bits;
+
+		if (owned == 0U) {
 			continue;
 		}
-		spi_phys_set_enable_locked(intid,
-					   spi_phys_should_enable_locked(gic, intid));
+		enable_bits = dist_active ? (owned & gic->spi_enable[word]) : 0U;
+		disable_bits = owned & ~enable_bits;
+		if (enable_bits != 0U) {
+			gicd_phys_write32(
+				gicd_phys_spi_offset((uint32_t)GIC_DIST_ISENABLER, word),
+				enable_bits);
+		}
+		if (disable_bits != 0U) {
+			gicd_phys_write32(
+				gicd_phys_spi_offset((uint32_t)GIC_DIST_ICENABLER, word),
+				disable_bits);
+		}
 	}
-	gicd_wait_rwp();
-	phys_unlock(key);
+	arm_gic_dist_wait_rwp();
+	arm_gic_dist_cfg_unlock(key);
 }
 
 void gicv3_spi_physical_disable_all_locked(struct gicv3_state *gic)
@@ -517,15 +548,72 @@ void gicv3_spi_physical_disable_all_locked(struct gicv3_state *gic)
 	if (!gic->physical) {
 		return;
 	}
-	key = phys_lock();
-	for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-	     intid < GICV3_VIRT_MAX_INTID; intid++) {
-		if (gicv3_spi_owned(gic, intid)) {
-			spi_phys_set_enable_locked(intid, false);
+	key = arm_gic_dist_cfg_lock();
+	for (size_t word = 0U; word < GICV3_VIRT_MAX_SPI_WORDS; word++) {
+		uint32_t owned = gic->spi_owned[word];
+
+		if (owned != 0U) {
+			gicd_phys_write32(
+				gicd_phys_spi_offset((uint32_t)GIC_DIST_ICENABLER, word),
+				owned);
 		}
 	}
-	gicd_wait_rwp();
-	phys_unlock(key);
+	arm_gic_dist_wait_rwp();
+	arm_gic_dist_cfg_unlock(key);
+}
+
+static void spi_phys_quiesce_all(struct gicv3_state *gic)
+{
+	k_spinlock_key_t key;
+
+	if (!gic->physical) {
+		return;
+	}
+	gicv3_spi_physical_disable_all_locked(gic);
+	key = arm_gic_dist_cfg_lock();
+	for (size_t word = 0U; word < GICV3_VIRT_MAX_SPI_WORDS; word++) {
+		spi_phys_clear_word_locked(word, gic->spi_owned[word]);
+	}
+	arm_gic_dist_wait_rwp();
+	arm_gic_dist_cfg_unlock(key);
+}
+
+static void spi_phys_configure_all(struct gicv3_state *gic)
+{
+	k_spinlock_key_t key;
+
+	if (!gic->physical) {
+		return;
+	}
+	key = arm_gic_dist_cfg_lock();
+	for (uint32_t intid = GICV3_VIRT_SPI_BASE;
+	     intid < GICV3_VIRT_MAX_ASSIGNED_INTID; intid++) {
+		if (gicv3_spi_owned(gic, intid)) {
+			spi_phys_configure_locked(gic, intid);
+		}
+	}
+	arm_gic_dist_wait_rwp();
+	arm_gic_dist_cfg_unlock(key);
+}
+
+static void spi_phys_release_all(struct gicv3_state *gic)
+{
+	k_spinlock_key_t key;
+
+	if (!gic->physical) {
+		return;
+	}
+	spi_phys_quiesce_all(gic);
+	key = arm_gic_dist_cfg_lock();
+	for (size_t i = 0U; i < gic->phys_saved_count; i++) {
+		if (gic->phys_saved[i].valid) {
+			phys_restore_one_locked(&gic->phys_saved[i]);
+		}
+	}
+	arm_gic_dist_wait_rwp();
+	arm_gic_dist_cfg_unlock(key);
+	memset(gic->phys_saved, 0, sizeof(gic->phys_saved));
+	gic->phys_saved_count = 0U;
 }
 
 void gicv3_spi_physical_deactivate_locked(struct gicv3_state *gic,
@@ -552,8 +640,8 @@ void gicv3_spi_physical_deactivate_locked(struct gicv3_state *gic,
 			 */
 			write_sysreg((uint64_t)intid, ICC_DIR_EL1);
 		} else {
-			gicv3_spi_physical_write_bits_locked(
-				gic, word, GICV3_VIRT_GICD_ICACTIVER, mask);
+			spi_phys_write_word_locked(
+				gic, word, (uint32_t)GIC_DIST_ICACTIVER, mask);
 		}
 		barrier_dsync_fence_full();
 		barrier_isync_fence_full();
@@ -618,17 +706,11 @@ static int ownership_configure_locked(struct gicv3_state *gic,
 		}
 		owned[word] |= mask;
 		if (config->apply_physical) {
-			k_spinlock_key_t key = phys_lock();
-			uint32_t shift = (owner->host_irq % 16U) * 2U;
-			uint32_t icfgr = gicd_read(GICV3_VIRT_GICD_ICFGR +
-						   ((owner->host_irq / 16U) * 4U));
-
-			phys_unlock(key);
 			/*
 			 * A level passthrough SPI keeps its physical trigger
 			 * mode for the lifetime of the ownership.
 			 */
-			icfgr_modes[i] = (uint8_t)((icfgr >> shift) & 3U);
+			icfgr_modes[i] = spi_phys_read_trigger_mode(owner->host_irq);
 			if (icfgr_modes[i] != 0U) {
 				return -EINVAL;
 			}
@@ -664,39 +746,10 @@ static int ownership_configure_locked(struct gicv3_state *gic,
 	 * Restore the physical state saved when each SPI was taken over, so
 	 * the state is not orphaned and destroy() cannot restore it twice.
 	 */
-	if (gic->physical) {
-		k_spinlock_key_t phys_key;
-
-		gicv3_spi_physical_disable_all_locked(gic);
-		phys_key = phys_lock();
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (gicv3_spi_owned(gic, intid)) {
-				spi_phys_clear_locked(intid);
-			}
-		}
-		gicd_wait_rwp();
-		phys_unlock(phys_key);
-
-		phys_key = phys_lock();
-		for (size_t i = 0U; i < gic->phys_saved_count; i++) {
-			if (gic->phys_saved[i].valid) {
-				phys_restore_one_locked(&gic->phys_saved[i]);
-			}
-		}
-		gicd_wait_rwp();
-		phys_unlock(phys_key);
-		memset(gic->phys_saved, 0, sizeof(gic->phys_saved));
-		gic->phys_saved_count = 0U;
-	}
+	spi_phys_release_all(gic);
 
 	if (config->apply_physical) {
-		k_spinlock_key_t phys_key = phys_lock();
-
-		for (size_t i = 0U; i < config->spi_count; i++) {
-			phys_save_one_locked(gic, config->spis[i].host_irq);
-		}
-		phys_unlock(phys_key);
+		spi_phys_save_owners(gic, config->spis, config->spi_count);
 	}
 	memcpy(gic->spi_owned, owned, sizeof(owned));
 	memcpy(gic->vspi_mask, vspi, sizeof(vspi));
@@ -735,27 +788,8 @@ static int ownership_configure_locked(struct gicv3_state *gic,
 		}
 	}
 
-	if (gic->physical) {
-		k_spinlock_key_t phys_key = phys_lock();
-
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (gicv3_spi_owned(gic, intid)) {
-				spi_phys_set_enable_locked(intid, false);
-			}
-		}
-		gicd_wait_rwp();
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (!gicv3_spi_owned(gic, intid)) {
-				continue;
-			}
-			spi_phys_clear_locked(intid);
-			spi_phys_configure_locked(gic, intid);
-		}
-		gicd_wait_rwp();
-		phys_unlock(phys_key);
-	}
+	spi_phys_quiesce_all(gic);
+	spi_phys_configure_all(gic);
 	for (size_t i = 0U; i < gic->cpu_count; i++) {
 		int reset_ret = cpu_reset_locked(gic, (uint32_t)i, false);
 
@@ -925,26 +959,7 @@ int gicv3_virt_destroy(struct gicv3_virt_state *gic)
 	}
 	state->lifecycle = false;
 	state->gicd_ctlr = 0U;
-	gicv3_spi_physical_disable_all_locked(state);
-	if (state->physical) {
-		k_spinlock_key_t phys_key = phys_lock();
-
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (gicv3_spi_owned(state, intid)) {
-				spi_phys_clear_locked(intid);
-			}
-		}
-		for (size_t i = 0U; i < state->phys_saved_count; i++) {
-			if (state->phys_saved[i].valid) {
-				phys_restore_one_locked(&state->phys_saved[i]);
-			}
-		}
-		gicd_wait_rwp();
-		phys_unlock(phys_key);
-		memset(state->phys_saved, 0, sizeof(state->phys_saved));
-		state->phys_saved_count = 0U;
-	}
+	spi_phys_release_all(state);
 	memset(state->spi_owned, 0, sizeof(state->spi_owned));
 	memset(state->vspi_mask, 0, sizeof(state->vspi_mask));
 	memset(state->spi_route, 0, sizeof(state->spi_route));
@@ -980,19 +995,7 @@ int gicv3_virt_reset(struct gicv3_virt_state *gic)
 	state->gicd_ctlr = 0U;
 	state->sync_owner = -1;
 	state->lifecycle = false;
-	gicv3_spi_physical_disable_all_locked(state);
-	if (state->physical) {
-		k_spinlock_key_t phys_key = phys_lock();
-
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (gicv3_spi_owned(state, intid)) {
-				spi_phys_clear_locked(intid);
-			}
-		}
-		gicd_wait_rwp();
-		phys_unlock(phys_key);
-	}
+	spi_phys_quiesce_all(state);
 	if (!state->configured) {
 		default_ownership_locked(state);
 	}
@@ -1007,17 +1010,7 @@ int gicv3_virt_reset(struct gicv3_virt_state *gic)
 			}
 		}
 	}
-	if (state->physical) {
-		k_spinlock_key_t phys_key = phys_lock();
-
-		for (uint32_t intid = GICV3_VIRT_SPI_BASE;
-		     intid < GICV3_VIRT_MAX_INTID; intid++) {
-			if (gicv3_spi_owned(state, intid)) {
-				spi_phys_configure_locked(state, intid);
-			}
-		}
-		phys_unlock(phys_key);
-	}
+	spi_phys_configure_all(state);
 	for (size_t i = 0U; i < state->cpu_count; i++) {
 		ret = cpu_reset_locked(state, (uint32_t)i, false);
 		if (ret != 0) {
@@ -1171,8 +1164,7 @@ static void level_lr_clear_locked(struct gicv3_state *gic, uint32_t cpu,
 		if (irq < GICV3_VIRT_PPI_COUNT) {
 			gicv3_cpu_data(gic, cpu)->private.pending &= ~gicv3_bit32(irq);
 		} else {
-			gic->spi_pending[gicv3_spi_word(irq)] &=
-				~gicv3_spi_mask(irq);
+			gicv3_spi_clear_pending(gic, gicv3_spi_word(irq), gicv3_spi_mask(irq));
 		}
 	}
 }
@@ -1328,6 +1320,7 @@ int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
 			}
 		}
 	}
+	gicv3_spi_update_words(state, word);
 	k_spin_unlock(&state->lock, key);
 	return 0;
 }
@@ -1353,7 +1346,7 @@ int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq)
 	 * delivery: make it software-owned instead of queueing a duplicate.
 	 */
 	if (!gicv3_promote_pending_lr_locked(state, 0U, irq)) {
-		state->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		gicv3_spi_set_pending(state, irq);
 	}
 	k_spin_unlock(&state->lock, key);
 	return 0;
@@ -1406,7 +1399,7 @@ static int phy_irq_enter_locked(struct gicv3_state *gic, uint32_t intid)
 	}
 	word = gicv3_spi_word(intid);
 	mask = gicv3_spi_mask(intid);
-	gic->spi_pending[word] |= mask;
+	gicv3_spi_set_pending(gic, intid);
 	gic->spi_phys_active[word] |= mask;
 	/*
 	 * A new hardware delivery invalidates the completion of every list
@@ -1703,8 +1696,7 @@ void gicv3_unqueue_pending_word_locked(struct gicv3_state *gic, uint32_t cpu,
 					gicv3_cpu_data(gic, index)->private.pending |=
 						gicv3_bit32(irq);
 				} else if (gicv3_intid_is_spi(irq)) {
-					gic->spi_pending[gicv3_spi_word(irq)] |=
-						gicv3_spi_mask(irq);
+					gicv3_spi_set_pending(gic, irq);
 				} else {
 					/* Unused INTID range. */
 				}
@@ -1740,8 +1732,7 @@ void gicv3_unqueue_pending_lr_locked(struct gicv3_state *gic, uint32_t cpu,
 						gicv3_cpu_data(gic, index)->private.pending |=
 							gicv3_bit32(irq);
 					} else if (gicv3_intid_is_spi(irq)) {
-						gic->spi_pending[gicv3_spi_word(irq)] |=
-							gicv3_spi_mask(irq);
+						gicv3_spi_set_pending(gic, irq);
 					} else {
 						/* Unused INTID range. */
 					}
@@ -1778,7 +1769,7 @@ void gicv3_clear_pending_locked(struct gicv3_state *gic, uint32_t cpu, uint32_t 
 		int active_ret;
 
 		active_ret = gicv3_irq_is_active_locked(gic, cpu, irq, &active);
-		gic->spi_pending[word] &= ~mask;
+		gicv3_spi_clear_pending(gic, word, mask);
 		if ((active_ret == 0) && !active &&
 		    ((gic->spi_phys_active[word] & mask) != 0U)) {
 			/*
@@ -1862,7 +1853,7 @@ void gicv3_clear_pending_word_locked(struct gicv3_state *gic, uint32_t cpu,
 				}
 			}
 		}
-		gic->spi_pending[word] &= ~mask;
+		gicv3_spi_clear_pending(gic, word, mask);
 		deactivate = mask & ~active_mask & gic->spi_phys_active[word];
 		while (deactivate != 0U) {
 			uint32_t bit = (uint32_t)find_lsb_set(deactivate) - 1U;
@@ -1938,6 +1929,7 @@ void gicv3_clear_active_word_locked(struct gicv3_state *gic, uint32_t cpu,
 			}
 		}
 		gic->spi_active[word] &= ~mask;
+		gicv3_spi_update_words(gic, word);
 		deactivate = mask & ~pending_mask & gic->spi_phys_active[word];
 		while (deactivate != 0U) {
 			uint32_t bit = (uint32_t)find_lsb_set(deactivate) - 1U;
@@ -1987,11 +1979,11 @@ bool gicv3_priority_read(const uint8_t *priority, size_t count,
 	uint64_t data = 0ULL;
 
 	if (!gicv3_mmio_access_size_valid(size) ||
-	    (offset < GICV3_VIRT_GICD_IPRIORITYR)) {
+	    (offset < (uint32_t)GIC_DIST_IPRIORITYR)) {
 		return false;
 	}
 
-	relative = offset - GICV3_VIRT_GICD_IPRIORITYR;
+	relative = offset - (uint32_t)GIC_DIST_IPRIORITYR;
 	if (((size_t)relative >= count) || (size > (count - (size_t)relative))) {
 		return false;
 	}
@@ -2012,11 +2004,11 @@ bool gicv3_priority_write(uint8_t *priority, size_t count,
 	uint32_t relative;
 
 	if (!gicv3_mmio_access_size_valid(size) ||
-	    (offset < GICV3_VIRT_GICD_IPRIORITYR)) {
+	    (offset < (uint32_t)GIC_DIST_IPRIORITYR)) {
 		return false;
 	}
 
-	relative = offset - GICV3_VIRT_GICD_IPRIORITYR;
+	relative = offset - (uint32_t)GIC_DIST_IPRIORITYR;
 	if (((size_t)relative >= count) || (size > (count - (size_t)relative))) {
 		return false;
 	}

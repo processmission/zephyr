@@ -7,6 +7,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/spinlock.h>
 #include <zephyr/llext/symbol.h>
+#include <zephyr/sys/iterable_sections.h>
 #include <kswap.h>
 #include <kernel_internal.h>
 #include <ksmp.h>
@@ -135,6 +136,10 @@ static inline void smp_init_top(void *arg)
 		smp_timer_init();
 	}
 #endif /* CONFIG_SYS_CLOCK_EXISTS */
+
+	STRUCT_SECTION_FOREACH(k_smp_cpu_init_entry, entry) {
+		entry->init_fn();
+	}
 
 	/* Do additional initialization steps if needed. */
 	if (csc.fn != NULL) {

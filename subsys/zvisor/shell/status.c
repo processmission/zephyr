@@ -46,11 +46,7 @@ static int cmd_status(const struct shell *sh, size_t argc, char **argv)
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
-	unsigned int key = irq_lock();
-	unsigned int cpu = arch_curr_cpu()->id;
-
-	irq_unlock(key);
-	shell_print(sh, "shell CPU: %u", cpu);
+	shell_print(sh, "shell CPU: %u", (unsigned int)arch_curr_cpu()->id);
 	ret = zvisor_vm_foreach(print_status, &data);
 	if (ret == -EAGAIN) {
 		shell_print(sh, "ZVisor is not initialized");

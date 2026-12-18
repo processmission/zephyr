@@ -26,14 +26,29 @@ extern "C" {
 #define GICV3_VIRT_GICR_SGI_BASE      0x00010000U
 #define GICV3_VIRT_SPI_BASE           32U
 #define GICV3_VIRT_IRQ_COUNT          64U
-#define GICV3_VIRT_MAX_INTID          1024U
-#define GICV3_VIRT_MAX_ASSIGNED_INTID 1020U
+#define GICV3_VIRT_SPECIAL_INTID_BASE 1020U
+#if defined(CONFIG_GIC_V3_VIRT_MAX_INTID)
+#define GICV3_VIRT_MAX_INTID          ((uint32_t)CONFIG_GIC_V3_VIRT_MAX_INTID)
+#else
+#define GICV3_VIRT_MAX_INTID          256U
+#endif
+#define GICV3_VIRT_MAX_ASSIGNED_INTID \
+	((GICV3_VIRT_MAX_INTID > GICV3_VIRT_SPECIAL_INTID_BASE) ? \
+	 GICV3_VIRT_SPECIAL_INTID_BASE : GICV3_VIRT_MAX_INTID)
 #define GICV3_VIRT_VIRTUAL_SPI_MAX    64U
 #define GICV3_VIRT_MAX_OWNED_SPIS     64U
 #define GICV3_VIRT_MAX_VCPUS          64U
+#define GICV3_VIRT_MAX_SPI_WORDS      \
+	((GICV3_VIRT_MAX_INTID - GICV3_VIRT_SPI_BASE) / 32U)
 
-/* The concrete layout remains private to the driver. */
-#define GICV3_VIRT_STATE_STORAGE_WORDS      2560U
+/*
+ * The concrete layout remains private to the driver; storage scales with
+ * GICV3_VIRT_MAX_INTID and is verified by BUILD_ASSERT in intc_gicv3_virt.c.
+ */
+#define GICV3_VIRT_STATE_STORAGE_WORDS \
+	((((12U + (28U * GICV3_VIRT_MAX_SPI_WORDS)) + 7U) / 8U) + \
+	 ((15U * GICV3_VIRT_MAX_INTID) / 8U) + \
+	 GICV3_VIRT_MAX_VCPUS + (4U * GICV3_VIRT_MAX_OWNED_SPIS) + 12U)
 #define GICV3_VIRT_CPU_STORAGE_WORDS        128U
 #define GICV3_VIRT_CPUIF_HOST_STORAGE_WORDS 32U
 
@@ -143,6 +158,39 @@ uint64_t gicv3_virt_send_sgi(struct gicv3_virt_state *gic, uint32_t source,
 int gicv3_virt_cpuif_load(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	struct gicv3_virt_cpuif_host_state *host);
+
+/**
+ * @brief Retire completed list entries and inject pending interrupts in place.
+ *
+ * Keep local interrupts masked from load through the final save. The interface
+ * remains resident on success and on failure.
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu Index of the resident vCPU.
+ * @param host Host state supplied to the matching load.
+ * @param[out] released_spis Optional SPI release mask, as for CPU interface save.
+ *
+ * @retval 0 The local list registers were refilled.
+ * @retval -EINVAL Invalid arguments or mismatched resident interface.
+ * @retval -EAGAIN Synchronization or restored active entries require a full save.
+ */
+int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
+				     const struct gicv3_virt_cpuif_host_state *host,
+				     uint64_t *released_spis);
+
+/**
+ * @brief Return the bitmask of resident list registers carrying HW-backed IRQs.
+ *
+ * Called on the resident PE after load or refill to track which list register
+ * slots hold hardware-backed passthrough interrupts (`ICH_LR_EL2.HW == 1`).
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu Index of the resident vCPU.
+ *
+ * @return Bitmask of active hardware-backed list register slots, or 0.
+ */
+uint32_t gicv3_virt_cpuif_hw_lr_mask(struct gicv3_virt_state *gic, uint32_t cpu);
+
 int gicv3_virt_cpuif_save(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	const struct gicv3_virt_cpuif_host_state *host,
@@ -296,6 +344,20 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 bool gicv3_virt_gicd_mmio_write(struct gicv3_virt_state *gic,
 				   uint32_t offset, size_t size,
 				   uint64_t value);
+/**
+ * @brief Try a distributor write without draining remote CPU interfaces.
+ *
+ * @param gic Virtual GIC instance.
+ * @param offset Byte offset in the distributor.
+ * @param size Access width in bytes.
+ * @param value Value to write.
+ *
+ * @retval true The write completed under the distributor lock.
+ * @retval false No change was made. Retry with a synchronized view.
+ */
+bool gicv3_virt_gicd_mmio_try_write(struct gicv3_virt_state *gic, uint32_t offset, size_t size,
+				    uint64_t value);
+
 /** Emulated common CPU-interface register trapped by ICH_HCR_EL2.TC. */
 enum gicv3_virt_sysreg {
 	GICV3_VIRT_SYSREG_ICC_SRE,
@@ -350,6 +412,22 @@ int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
  */
 int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
 			     enum gicv3_virt_sysreg reg, uint64_t value);
+
+/**
+ * @brief Emulate a common register trap on a saved or locally loaded interface.
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu vCPU that took the trap.
+ * @param reg Trapped common register.
+ * @param read True for a read, false for a write.
+ * @param[in,out] value Write operand or destination for the read result.
+ *
+ * @retval 0 The register access completed.
+ * @retval -EINVAL Invalid instance, vCPU, register or value pointer.
+ * @retval -EBUSY The resident interface is remote or common traps are disabled.
+ */
+int gicv3_virt_sysreg_trap(struct gicv3_virt_state *gic, uint32_t cpu,
+			   enum gicv3_virt_sysreg reg, bool read, uint64_t *value);
 
 bool gicv3_virt_gicr_mmio_read(struct gicv3_virt_state *gic,
 				  uint32_t offset, size_t size,

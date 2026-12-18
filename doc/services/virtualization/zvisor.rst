@@ -75,7 +75,7 @@ Architecture
     payload fits private Guest RAM at its load address, and that the boot entry lies in executable
     private Guest RAM. It then resolves the physical CPU of every vCPU to a logical CPU and
     rejects two vCPUs of one VM on the same logical CPU. Any failure rolls back the whole
-    VM set, so no VM is published and :c:func:`zvisor_boot_status_get` reports the error.
+    VM set, so no VM is initialized and :c:func:`zvisor_boot_status_get` reports the error.
     Bring up the assigned CPUs before ZVisor initialization. An unresolved
     assignment prevents the handoff to Guests.
   * When building the Stage-2 tables, :c:func:`zvisor_vm_create` checks the Guest physical
@@ -241,10 +241,12 @@ Initialization and state machine
 
 ZVisor registers its initialization hook unconditionally at the ``SMP`` init
 level (:kconfig:option:`CONFIG_ZVISOR_SYS_INIT_PRIORITY`, default ``999``).
-Accepted VMs enter ``ZVISOR_VM_DEFINED``. When
-:kconfig:option:`CONFIG_ZVISOR_AUTO_START` is enabled (the default), ZVisor
-automatically calls :c:func:`zvisor_vm_create` and :c:func:`zvisor_vm_start`
-for every accepted VM during boot.
+Once initialization succeeds, accepted VMs enter ``ZVISOR_VM_DEFINED`` and
+:c:func:`zvisor_vm_is_initialized` returns ``true`` for every accepted VM across
+all lifecycle states (and ``false`` before initialization completes, after a
+rollback, or for ``NULL``). When :kconfig:option:`CONFIG_ZVISOR_AUTO_START` is
+enabled (the default), ZVisor automatically creates and starts every accepted VM
+during boot.
 
 .. mermaid::
    :caption: ZVisor VM lifecycle states
@@ -394,11 +396,10 @@ Configuration
   :kconfig:option:`CONFIG_ARM_BTI` disabled, because the Host preserves FP/SIMD
   state eagerly across exceptions and thread switches.
 
-:c:func:`zvisor_vm_create` cleans the Stage-2 translation tables of the VM to
-memory, which requires :kconfig:option:`CONFIG_CACHE_MANAGEMENT` and
-:kconfig:option:`CONFIG_DCACHE`. A platform whose page-table memory is coherent
-with the hardware table walker selects
-:kconfig:option:`CONFIG_ARM64_STAGE2_COHERENT_MEMORY` instead. Without either,
+:c:func:`zvisor_vm_create` maintains Stage-2 translation table coherency with
+the hardware table walker through architectural cache maintenance, which
+requires :kconfig:option:`CONFIG_CACHE_MANAGEMENT` and
+:kconfig:option:`CONFIG_DCACHE`. Without cache management enabled,
 :c:func:`zvisor_vm_create` returns ``-ENOTSUP``.
 
 Key Kconfig options for the Host image:

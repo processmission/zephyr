@@ -10,5 +10,6 @@
 
 int zvisor_cpu_init(uint32_t *hosts);
 void zvisor_cpu_release(uint32_t hosts);
+void zvisor_cpu_abort(uint32_t hosts);
 
 #endif
