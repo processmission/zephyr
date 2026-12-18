@@ -38,32 +38,58 @@ and a boot trace or debugger on the target.
 Proceed to hardware execution only with a known entry path and disjoint live
 regions. If hardware is unavailable, keep build results separate from boot evidence.
 
-## 2. Enable EL2 on the target
+## 2. Enable single-core EL2 (`<board>/<soc>/el2`)
 
-1. In `boards/<vendor>/<board>/`, register an EL2-capable target in `board.yml`
-   and its `<target>.yaml`, `<target>.dts` and `<target>_defconfig`. Reuse a
-   variant only if its boot contract holds. In board `Kconfig`, select
-   `ARM64_KERNEL_EL2_SUPPORTED` for that variant. Follow `boards/qemu/cortex_a53/`
-   for the guard. Keep EL1 targets working. Use `Kconfig.<board>` for SoC selection.
-2. In `dts/arm64/<vendor>/<soc>.dtsi`, encode actual MPIDR affinity fields in
-   CPU `reg`, PSCI enable methods, the firmware conduit and enabled
-   `arm,gic-v3` with GICD then GICR, four interrupt cells and maintenance
-   interrupt at index 0. Order `arm,armv8-timer` interrupts as secure physical,
-   non-secure physical, virtual, hypervisor physical. Set the board's chosen
-   SRAM and console. Check the Host MMU maps GIC and console MMIO as devices.
-3. Set the SoC IRQ count in its `soc/<vendor>/.../Kconfig.defconfig*`. Check
+Bring up single-core EL2 first before enabling SMP or ZVisor. Follow
+`boards/qemu/cortex_a53/` so existing EL1 targets stay untouched.
+
+1. In `boards/<vendor>/<board>/board.yml`, add an `el2` variant under the SoC.
+   Add `<board>_<soc>_el2.dts`, `<board>_<soc>_el2.yaml` and
+   `<board>_<soc>_el2_defconfig` (see [the board checklist](references/checklist.md#board-variants)).
+   Keep `CONFIG_ARM64_KERNEL_EL2=y` and `CONFIG_ARMV8_A_NS=y` in the `el2`
+   defconfig without enabling `CONFIG_SMP`.
+2. In `boards/<vendor>/<board>/Kconfig`, guard EL2 support per variant:
+   `select ARM64_KERNEL_EL2_SUPPORTED if BOARD_<BOARD>_<SOC>_EL2`. Use
+   `Kconfig.<board>` for SoC selection.
+3. In `dts/arm64/<vendor>/<soc>.dtsi` (or `<board>_<soc>_el2.dts`), encode
+   actual MPIDR affinity fields in CPU `reg`, PSCI enable methods with the
+   `smc` conduit for EL2, and enabled `arm,gic-v3` with GICD then GICR, four
+   interrupt cells and maintenance interrupt at index 0. Order `arm,armv8-timer`
+   interrupts as secure physical, non-secure physical, virtual, hypervisor
+   physical. Set the board's chosen SRAM and console. Check the Host MMU maps
+   GIC and console MMIO as devices.
+4. Set the SoC IRQ count in its `soc/<vendor>/.../Kconfig.defconfig*`. Check
    [the board checklist](references/checklist.md) when translating DTS cells,
    choosing defconfig settings or sizing either image for high SPIs.
-4. Run `west build -p always -d build/el2 -b "$BOARD" samples/hello_world`.
-   Boot it before adding VMs. Verify the intended EL, advancing timer and
-   all expected CPUs online. A banner alone only proves the console path.
+5. Build and boot `samples/hello_world` and `tests/arch/arm64/arm64_el2` on
+   `<board>/<soc>/el2`. Verify `CurrentEL` is EL2, translation tables are
+   active, the EL2 timer advances, PSCI version responds and split EOI works.
+   A banner alone only proves the console path.
 
-## 3. Partition the Host
+## 3. Enable SMP on EL2 (`<board>/<soc>/smp_el2`)
 
-Start with one Guest and keep a Host CPU for diagnostics. Set the Host
-`prj.conf` from the checklist. In `boards/<normalized-target>.overlay` under
-the Host application, adapt `samples/subsys/zvisor/passthrough/uart/boards/`
-or `samples/subsys/zvisor/multi_vm/boards/` to the physical map.
+Add SMP only after single-core `<board>/<soc>/el2` passes on the target.
+
+1. In `boards/<vendor>/<board>/board.yml`, add an `smp_el2` variant under the
+   SoC. Add `<board>_<soc>_smp_el2.dts` (include `<board>_<soc>_el2.dts`),
+   `<board>_<soc>_smp_el2.yaml` (list `smp` under `supported:`) and
+   `<board>_<soc>_smp_el2_defconfig` enabling `CONFIG_SMP=y`,
+   `CONFIG_MP_MAX_NUM_CPUS=<N>`, `CONFIG_PM_CPU_OPS=y` and
+   `CONFIG_TIMEOUT_64BIT=y` on top of the `el2` defconfig.
+2. In `boards/<vendor>/<board>/Kconfig`, add
+   `select ARM64_KERNEL_EL2_SUPPORTED if BOARD_<BOARD>_<SOC>_SMP_EL2`.
+3. Build and boot `samples/hello_world` and `tests/kernel/smp` on
+   `<board>/<soc>/smp_el2`. Confirm every secondary CPU enters at Non-secure
+   EL2 through PSCI `CPU_ON`, reports a consistent `CNTFRQ_EL0` and comes
+   online before adding ZVisor.
+
+## 4. Enable ZVisor and partition the Host
+
+Build ZVisor on top of the verified `<board>/<soc>/smp_el2` target. Start with
+one Guest and keep a Host CPU for diagnostics. Set the Host `prj.conf` from the
+checklist. In `boards/<board>_<soc>_smp_el2.overlay` under the Host
+application, adapt `samples/subsys/zvisor/passthrough/uart/boards/` or
+`samples/subsys/zvisor/multi_vm/boards/` to the physical map.
 
 - Shrink managed SRAM where needed. Reserve private RAM pools under
   `/reserved-memory` with `no-map`. Check Host PA, Guest IPA and size against
@@ -95,7 +121,7 @@ or a bounded timer callback to observe progress. Require Host mask zero and
 progress on every vCPU. CPU0 still services EL2 deadlines. With spare Host CPUs,
 pin additional threads to `zvisor_host_cpu_mask_get()` members before starting them.
 
-## 4. Bind the EL1 payload
+## 5. Bind the EL1 payload
 
 Build the Guest for `boards/zvisor/zvisor_vm/`. In `guest/boards/zvisor_vm.overlay`
 mirror the VM's native node paths, CPU IDs, timebases, compatible lists, named
@@ -112,20 +138,21 @@ excludes VM declarations. Compare `zephyr/zvisor/zephyr.zvisor.dts` and
 resource validation and embedding to succeed for every VM, with the payload
 and entry inside private executable RAM. Boot the Host image from `domains.yaml`.
 
-## 5. Verify each boundary
+## 6. Verify each boundary
 
 Run the [QEMU controls and hardware procedure](references/checklist.md#verification)
 in order. On silicon, port the fixtures before running them. Stop at the first
 failed boundary and retain its serial log, generated configuration and DTS.
 
-| Stage | Evidence to collect |
-| --- | --- |
-| EL2 boot → `arm64_el2` | Current EL, translation, timer scheduling, PSCI version and split EOI checks pass. |
-| `gic_v3_virt` | Pending SPI reaches the CPU interface and completes with correct EOI. |
-| `zvisor/vcpu` | EL1 entry, HVC return, trapped WFI, Stage-2 fault and FP context tests pass. |
-| `vm_runtime` | Secondary boots, timer wake, stop, reset and restart pass. |
-| `passthrough` | Guest receives the owned SPI and receives it again after restart. Polling output alone cannot prove routing. |
-| SMP and benchmark | Check each vCPU heartbeat, expected Host mask and the selected workload's completion marker. |
+| Stage | Target variant | Evidence to collect |
+| --- | --- | --- |
+| EL2 boot → `arm64_el2` | `<board>/<soc>/el2` | Current EL, translation, timer scheduling, PSCI version and split EOI checks pass. |
+| EL2 + SMP → `kernel/smp` | `<board>/<soc>/smp_el2` | Every secondary CPU enters at EL2 via PSCI `CPU_ON` with consistent `CNTFRQ_EL0` and passes SMP tests. |
+| `gic_v3_virt` | `<board>/<soc>/el2` | Pending SPI reaches the CPU interface and completes with correct EOI. |
+| `zvisor/vcpu` | `<board>/<soc>/smp_el2` | EL1 entry, HVC return, trapped WFI, Stage-2 fault and FP context tests pass. |
+| `vm_runtime` | `<board>/<soc>/smp_el2` | Secondary boots, timer wake, stop, reset and restart pass. |
+| `passthrough` | `<board>/<soc>/smp_el2` | Guest receives the owned SPI and receives it again after restart. Polling output alone cannot prove routing. |
+| SMP and benchmark | `<board>/<soc>/smp_el2` | Check each vCPU heartbeat, expected Host mask and the selected workload's completion marker. |
 
 Report board, revision, commands, image paths, test results and unverified
 stages. Check `zvisor_boot_status_get()` and each VM's state and fault status.

@@ -5,6 +5,44 @@ SPDX-License-Identifier: Apache-2.0
 
 # Board checklist
 
+## Board variants
+
+Follow `boards/qemu/cortex_a53/` when porting a new ARM64 board so EL1 targets
+stay intact and bring-up progresses in three stages: single-core EL2 (`el2`),
+SMP on EL2 (`smp_el2`), and then ZVisor on `smp_el2`.
+
+Register both variants in `boards/<vendor>/<board>/board.yml`:
+
+```yaml
+board:
+  name: <board>
+  full_name: <Board Full Name>
+  vendor: <vendor>
+  socs:
+  - name: <soc>
+    variants:
+    - name: smp
+    - name: el2
+    - name: smp_el2
+```
+
+Select `ARM64_KERNEL_EL2_SUPPORTED` per variant in
+`boards/<vendor>/<board>/Kconfig`:
+
+```kconfig
+config BOARD_<BOARD>
+	select ARM64_KERNEL_EL2_SUPPORTED if BOARD_<BOARD>_<SOC>_EL2
+	select ARM64_KERNEL_EL2_SUPPORTED if BOARD_<BOARD>_<SOC>_SMP_EL2
+```
+
+Add the six variant files alongside the base EL1 board files:
+
+| Stage | Files | Key settings |
+| --- | --- | --- |
+| 1. UP EL2 | `<board>_<soc>_el2.dts`, `<board>_<soc>_el2.yaml`, `<board>_<soc>_el2_defconfig` | Include base `.dts`; set `&{/psci} { method = "smc"; };` and GICv3 maintenance PPI; set `CONFIG_ARM64_KERNEL_EL2=y` and `CONFIG_ARMV8_A_NS=y`; keep `CONFIG_SMP` off. |
+| 2. SMP EL2 | `<board>_<soc>_smp_el2.dts`, `<board>_<soc>_smp_el2.yaml`, `<board>_<soc>_smp_el2_defconfig` | `#include "<board>_<soc>_el2.dts"`; list `smp` in `supported:`; add `CONFIG_SMP=y`, `CONFIG_MP_MAX_NUM_CPUS=<N>`, `CONFIG_PM_CPU_OPS=y`, `CONFIG_TIMEOUT_64BIT=y`. |
+| 3. ZVisor | App `prj.conf` + `boards/<board>_<soc>_smp_el2.overlay` + `sysbuild.cmake` | Enable `CONFIG_ZVISOR=y`, `CONFIG_FPU=y`, `CONFIG_FPU_SHARING=y`, `CONFIG_SCHED_CPU_MASK=y`, `CONFIG_SCHED_CPU_MASK_PIN_ONLY=y`, `CONFIG_TIMESLICING=n`. |
+
 ## Separate physical and virtual resources
 
 Compare `dts/arm64/rockchip/rk3588.dtsi`, `boards/radxa/common/rk3588_rock_5b_common.dtsi`
@@ -19,10 +57,12 @@ and `dts/arm64/qemu/qemu-virt-a53.dtsi`. Values below are examples, in bytes.
 | 128 MiB managed memory | `&dram` at `0x10000000`, 1/1 cells | `&sram0` at `0x40000000`, 2/2 cells |
 | Counter | 24 MHz | 62.5 MHz |
 
-The ROCK SMP defconfig enables eight CPUs and PSCI. It needs a separate EL2
-contract and a maintenance PPI. QEMU's `board.cmake` enables virtualization,
-and the EL2 DTS changes PSCI from HVC to SMC. Its single-security-state GIC
-default is specific to that firmware setup.
+The ROCK 5B+ in-tree board currently defines only the `smp` variant and relies
+on an external module to supply the EL2 Kconfig contract and maintenance PPI;
+for new board ports, add dedicated `el2` and `smp_el2` variants as shown above.
+QEMU's `board.cmake` enables virtualization, and its EL2 DTS changes PSCI from
+HVC to SMC. Its single-security-state GIC default is specific to that firmware
+setup.
 
 For the ROCK layout, the following overlay fragment leaves 112 MiB for the
 Host and reserves 2 MiB for VM0. Verify PPI 9 (INTID 25) on the actual GIC.
