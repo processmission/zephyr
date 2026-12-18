@@ -259,7 +259,7 @@ static uint64_t guest_el2_activate(const struct arm64_vcpu_context *ctx,
 
 int arm64_vcpu_init(struct arm64_vcpu_context *ctx,
 		    const struct arm64_stage2 *stage2,
-		    unsigned int lcpu, uint64_t vmpidr,
+		    uint32_t lcpu, uint64_t vmpidr,
 		    uint64_t entry_gpa)
 {
 	if (ctx == NULL || stage2 == NULL || !stage2->finished) {
