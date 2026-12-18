@@ -6,6 +6,8 @@ zephyr_library()
 zephyr_library_include_directories(
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}"
+  "${ZEPHYR_BASE}/kernel/include"
+  "${ZEPHYR_BASE}/arch/${ARCH}/include"
 )
 
 set(zvisor_generator "${ZEPHYR_BASE}/scripts/zvisor/dts/gen_defines.py")
