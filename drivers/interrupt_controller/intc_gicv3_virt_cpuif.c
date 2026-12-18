@@ -1709,6 +1709,34 @@ int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
 	return cpuif_update(gic, cpu, host, NULL, released_spis, true);
 }
 
+uint32_t gicv3_virt_cpuif_hw_lr_mask(struct gicv3_virt_state *gic, uint32_t cpu)
+{
+	const struct gicv3_state *gic_state;
+	const struct gicv3_cpuif_state *state;
+	uint32_t mask = 0U;
+
+	if (gic == NULL) {
+		return 0U;
+	}
+	gic_state = gicv3_data(gic);
+	if ((size_t)cpu >= gic_state->cpu_count) {
+		return 0U;
+	}
+	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
+	if (!state->resident) {
+		return 0U;
+	}
+	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
+		uint64_t lr = state->loaded_lr_el2[index];
+
+		if (((lr & ICH_LR_EL2_STATE_MASK) != 0ULL) &&
+		    ((lr & ICH_LR_EL2_HW) != 0ULL)) {
+			mask |= gicv3_bit32((uint32_t)index);
+		}
+	}
+	return mask;
+}
+
 int gicv3_virt_cpuif_save_released(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	const struct gicv3_virt_cpuif_host_state *host,

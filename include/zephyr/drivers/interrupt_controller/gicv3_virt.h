@@ -178,6 +178,19 @@ int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
 				     const struct gicv3_virt_cpuif_host_state *host,
 				     uint64_t *released_spis);
 
+/**
+ * @brief Return the bitmask of resident list registers carrying HW-backed IRQs.
+ *
+ * Called on the resident PE after load or refill to track which list register
+ * slots hold hardware-backed passthrough interrupts (`ICH_LR_EL2.HW == 1`).
+ *
+ * @param gic Virtual GIC instance.
+ * @param cpu Index of the resident vCPU.
+ *
+ * @return Bitmask of active hardware-backed list register slots, or 0.
+ */
+uint32_t gicv3_virt_cpuif_hw_lr_mask(struct gicv3_virt_state *gic, uint32_t cpu);
+
 int gicv3_virt_cpuif_save(
 	struct gicv3_virt_state *gic, uint32_t cpu,
 	const struct gicv3_virt_cpuif_host_state *host,

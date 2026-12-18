@@ -1365,7 +1365,7 @@ static int run_resident(const struct zvisor_vcpu *vcpu, struct zvisor_vcpu_arch 
 	struct arm64_vcpu_session session;
 	bool passthrough = vcpu->vm->config->passthrough_count != 0U;
 	uint32_t ack = GIC_INTID_SPURIOUS;
-	uint64_t empty_lrs;
+	uint32_t hw_lrs;
 	int put_ret;
 	int ret;
 
@@ -1373,8 +1373,8 @@ static int run_resident(const struct zvisor_vcpu *vcpu, struct zvisor_vcpu_arch 
 	if (ret != 0) {
 		return ret;
 	}
-	/* Hardware-backed SPIs can complete without a maintenance interrupt. */
-	empty_lrs = passthrough ? read_sysreg(ICH_ELRSR_EL2) : 0U;
+	/* Track only HW-backed passthrough LRs so software SGI EOIs stay resident. */
+	hw_lrs = passthrough ? gicv3_virt_cpuif_hw_lr_mask(arch->gic.state, arch->gic.cpu) : 0U;
 	for (;;) {
 		uint64_t targets = 0U;
 
@@ -1404,10 +1404,12 @@ static int run_resident(const struct zvisor_vcpu *vcpu, struct zvisor_vcpu_arch 
 				wake_other_vcpus(vcpu->vm, vcpu);
 			}
 			if (passthrough) {
-				empty_lrs = read_sysreg(ICH_ELRSR_EL2);
+				hw_lrs = gicv3_virt_cpuif_hw_lr_mask(arch->gic.state,
+								     arch->gic.cpu);
 			}
 		} else if (ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
-			   (passthrough && read_sysreg(ICH_ELRSR_EL2) != empty_lrs) ||
+			   (hw_lrs != 0U &&
+			    (read_sysreg(ICH_ELRSR_EL2) & (uint64_t)hw_lrs) != 0ULL) ||
 			   !handle_resident_exit(vcpu, arch, &targets)) {
 			break;
 		}
