@@ -76,18 +76,32 @@ static void restore_thread_mask(k_tid_t thread, uint32_t original_mask)
 	k_thread_resume(thread);
 }
 
+static uint32_t thread_cpu_mask_get(const struct k_thread *thread)
+{
+	uint32_t mask = 0U;
+
+	LOCK_SCHED_SPINLOCK {
+		mask = thread->base.cpu_mask;
+	}
+
+	return mask;
+}
+
 static void check_thread(const struct k_thread *thread, void *arg)
 {
 	struct host_check *check = arg;
 	uint32_t mask = 0U;
+	bool suspended = false;
+	bool sleeping = false;
 
-	if ((thread == k_current_get()) || z_thread_is_idle(thread)) {
+	if ((thread == k_current_get()) || z_is_idle_thread_object(thread)) {
 		return;
 	}
 
-	if (z_thread_cpu_mask_get(thread, &mask) != 0) {
-		check->conflict = true;
-		return;
+	LOCK_SCHED_SPINLOCK {
+		mask = thread->base.cpu_mask;
+		suspended = z_is_thread_suspended(thread);
+		sleeping = z_is_thread_state_set(thread, _THREAD_SLEEPING);
 	}
 
 	if ((mask & check->guests) == 0U) {
@@ -95,15 +109,14 @@ static void check_thread(const struct k_thread *thread, void *arg)
 	}
 
 	if (check->hosts == 0U) {
-		if ((thread == k_work_queue_thread_get(&k_sys_work_q)) &&
-		    !z_thread_is_suspended(thread)) {
+		if ((thread == k_work_queue_thread_get(&k_sys_work_q)) && !suspended) {
 			return;
 		}
 		check->conflict = true;
 		return;
 	}
 
-	if (z_thread_is_suspended(thread) || z_thread_is_sleeping(thread)) {
+	if (suspended || sleeping) {
 		check->conflict = true;
 		return;
 	}
@@ -197,12 +210,8 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 	}
 
 	if (hosts == 0U) {
-		uint32_t workq_mask = 0U;
+		uint32_t workq_mask = thread_cpu_mask_get(k_work_queue_thread_get(&k_sys_work_q));
 
-		ret = z_thread_cpu_mask_get(k_work_queue_thread_get(&k_sys_work_q), &workq_mask);
-		if (ret != 0) {
-			return ret;
-		}
 		/* Even an empty queue needs its worker to acknowledge the drain. */
 		if ((workq_mask & guests) == 0U) {
 			LOG_ERR("System workqueue requires an online CPU for handoff");
@@ -224,10 +233,7 @@ static int prepare_host_threads(uint32_t guests, uint32_t hosts, unsigned int cp
 			goto rollback;
 		}
 	}
-	ret = z_thread_cpu_mask_get(k_current_get(), &main_mask);
-	if (ret != 0) {
-		goto rollback;
-	}
+	main_mask = thread_cpu_mask_get(k_current_get());
 	if ((main_mask & guests) == 0U) {
 		return 0;
 	}
