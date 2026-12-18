@@ -44,6 +44,8 @@ static void bank_reset(struct gicv3_irq_bank *bank)
 
 static void spi_reset_locked(struct gicv3_state *gic)
 {
+	gic->spi_pending_words = 0U;
+	gic->spi_active_words = 0U;
 	for (size_t word = 0U; word < GICV3_VIRT_MAX_SPI_WORDS; word++) {
 		gic->spi_enable[word] = 0U;
 		gic->spi_pending[word] = 0U;
@@ -180,7 +182,7 @@ static int cpu_reset_locked(struct gicv3_state *gic, uint32_t index, bool preser
 			    ((lr & ICH_LR_EL2_STATE_PENDING) != 0ULL) &&
 			    ((state->level_lrs & gicv3_bit32((uint32_t)slot)) == 0U) &&
 			    gicv3_intid_is_spi(irq)) {
-				gic->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+				gicv3_spi_set_pending(gic, irq);
 			}
 		}
 	}
@@ -1162,8 +1164,7 @@ static void level_lr_clear_locked(struct gicv3_state *gic, uint32_t cpu,
 		if (irq < GICV3_VIRT_PPI_COUNT) {
 			gicv3_cpu_data(gic, cpu)->private.pending &= ~gicv3_bit32(irq);
 		} else {
-			gic->spi_pending[gicv3_spi_word(irq)] &=
-				~gicv3_spi_mask(irq);
+			gicv3_spi_clear_pending(gic, gicv3_spi_word(irq), gicv3_spi_mask(irq));
 		}
 	}
 }
@@ -1319,6 +1320,7 @@ int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
 			}
 		}
 	}
+	gicv3_spi_update_words(state, word);
 	k_spin_unlock(&state->lock, key);
 	return 0;
 }
@@ -1344,7 +1346,7 @@ int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq)
 	 * delivery: make it software-owned instead of queueing a duplicate.
 	 */
 	if (!gicv3_promote_pending_lr_locked(state, 0U, irq)) {
-		state->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		gicv3_spi_set_pending(state, irq);
 	}
 	k_spin_unlock(&state->lock, key);
 	return 0;
@@ -1397,7 +1399,7 @@ static int phy_irq_enter_locked(struct gicv3_state *gic, uint32_t intid)
 	}
 	word = gicv3_spi_word(intid);
 	mask = gicv3_spi_mask(intid);
-	gic->spi_pending[word] |= mask;
+	gicv3_spi_set_pending(gic, intid);
 	gic->spi_phys_active[word] |= mask;
 	/*
 	 * A new hardware delivery invalidates the completion of every list
@@ -1694,8 +1696,7 @@ void gicv3_unqueue_pending_word_locked(struct gicv3_state *gic, uint32_t cpu,
 					gicv3_cpu_data(gic, index)->private.pending |=
 						gicv3_bit32(irq);
 				} else if (gicv3_intid_is_spi(irq)) {
-					gic->spi_pending[gicv3_spi_word(irq)] |=
-						gicv3_spi_mask(irq);
+					gicv3_spi_set_pending(gic, irq);
 				} else {
 					/* Unused INTID range. */
 				}
@@ -1731,8 +1732,7 @@ void gicv3_unqueue_pending_lr_locked(struct gicv3_state *gic, uint32_t cpu,
 						gicv3_cpu_data(gic, index)->private.pending |=
 							gicv3_bit32(irq);
 					} else if (gicv3_intid_is_spi(irq)) {
-						gic->spi_pending[gicv3_spi_word(irq)] |=
-							gicv3_spi_mask(irq);
+						gicv3_spi_set_pending(gic, irq);
 					} else {
 						/* Unused INTID range. */
 					}
@@ -1769,7 +1769,7 @@ void gicv3_clear_pending_locked(struct gicv3_state *gic, uint32_t cpu, uint32_t 
 		int active_ret;
 
 		active_ret = gicv3_irq_is_active_locked(gic, cpu, irq, &active);
-		gic->spi_pending[word] &= ~mask;
+		gicv3_spi_clear_pending(gic, word, mask);
 		if ((active_ret == 0) && !active &&
 		    ((gic->spi_phys_active[word] & mask) != 0U)) {
 			/*
@@ -1853,7 +1853,7 @@ void gicv3_clear_pending_word_locked(struct gicv3_state *gic, uint32_t cpu,
 				}
 			}
 		}
-		gic->spi_pending[word] &= ~mask;
+		gicv3_spi_clear_pending(gic, word, mask);
 		deactivate = mask & ~active_mask & gic->spi_phys_active[word];
 		while (deactivate != 0U) {
 			uint32_t bit = (uint32_t)find_lsb_set(deactivate) - 1U;
@@ -1929,6 +1929,7 @@ void gicv3_clear_active_word_locked(struct gicv3_state *gic, uint32_t cpu,
 			}
 		}
 		gic->spi_active[word] &= ~mask;
+		gicv3_spi_update_words(gic, word);
 		deactivate = mask & ~pending_mask & gic->spi_phys_active[word];
 		while (deactivate != 0U) {
 			uint32_t bit = (uint32_t)find_lsb_set(deactivate) - 1U;

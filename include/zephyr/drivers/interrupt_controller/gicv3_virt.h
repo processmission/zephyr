@@ -46,7 +46,7 @@ extern "C" {
  * GICV3_VIRT_MAX_INTID and is verified by BUILD_ASSERT in intc_gicv3_virt.c.
  */
 #define GICV3_VIRT_STATE_STORAGE_WORDS \
-	((((4U + (28U * GICV3_VIRT_MAX_SPI_WORDS)) + 7U) / 8U) + \
+	((((12U + (28U * GICV3_VIRT_MAX_SPI_WORDS)) + 7U) / 8U) + \
 	 ((15U * GICV3_VIRT_MAX_INTID) / 8U) + \
 	 GICV3_VIRT_MAX_VCPUS + (4U * GICV3_VIRT_MAX_OWNED_SPIS) + 12U)
 #define GICV3_VIRT_CPU_STORAGE_WORDS        128U
@@ -172,7 +172,7 @@ int gicv3_virt_cpuif_load(
  *
  * @retval 0 The local list registers were refilled.
  * @retval -EINVAL Invalid arguments or mismatched resident interface.
- * @retval -EAGAIN A synchronization owner needs the interface saved.
+ * @retval -EAGAIN Synchronization or restored active entries require a full save.
  */
 int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
 				     const struct gicv3_virt_cpuif_host_state *host,

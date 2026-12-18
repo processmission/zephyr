@@ -1412,6 +1412,35 @@ ZTEST(gic_virt, test_resident_ppi_cancel_rearm_and_coalescing)
 	expect_lr0(0U, 27U, ICH_LR_EL2_STATE_PENDING);
 }
 
+ZTEST(gic_virt, test_resident_sgi_reinjection)
+{
+	struct gicv3_virt_cpuif_host_state host;
+	const uint64_t sgi = BIT64(24) | BIT64(0);
+	uint64_t lr;
+	uint32_t key;
+
+	wr_gicr(0U, 0x10100U, BIT(1));
+	zassert_equal(gicv3_virt_send_sgi(&gic, 1U, sgi), BIT64(0));
+	key = irq_lock();
+	lr = load_lr0(0U, &host);
+	OBSERVE((lr & ICH_LR_EL2_STATE_MASK) == ICH_LR_EL2_STATE_PENDING);
+	OBSERVE((lr & ICH_LR_EL2_EOI) == 0U);
+
+	/* After completion the next delivery has exactly the original LR value. */
+	write_sysreg(lr & ~ICH_LR_EL2_STATE_MASK, ICH_LR0_EL2);
+	OBSERVE(gicv3_virt_send_sgi(&gic, 1U, sgi) == BIT64(0));
+	OBSERVE(gicv3_virt_cpuif_refill_resident(&gic, 0U, &host, NULL) == 0);
+	OBSERVE(read_sysreg(ICH_LR0_EL2) == lr);
+
+	ack_lr0(false);
+	OBSERVE(gicv3_virt_cpuif_refill_resident(&gic, 0U, &host, NULL) == 0);
+	lr = read_sysreg(ICH_LR0_EL2);
+	OBSERVE((lr & ICH_LR_EL2_STATE_MASK) == ICH_LR_EL2_STATE_ACTIVE);
+	OBSERVE((lr & ICH_LR_EL2_EOI) != 0U);
+	save_cpuif(0U, &host);
+	irq_unlock(key);
+}
+
 ZTEST(gic_virt, test_sgi_coalescing)
 {
 	struct gicv3_virt_cpuif_host_state host;

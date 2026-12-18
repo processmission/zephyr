@@ -58,9 +58,8 @@
 	(GICV3_VIRT_MAX_INTID - GICV3_VIRT_SPI_BASE)
 #define GICV3_VIRT_MAX_ASSIGNED_SPI_COUNT \
 	(GICV3_VIRT_MAX_ASSIGNED_INTID - GICV3_VIRT_SPI_BASE)
-/* Word 0 holds the private bank (SGIs/PPIs); words 1..N hold SPIs. */
-#define GICV3_VIRT_IRQ_WORDS \
-	((size_t)GICV3_VIRT_MAX_SPI_WORDS + 1U)
+/* Bit 0 selects the private bank, bits 1..31 select SPI words. */
+BUILD_ASSERT(GICV3_VIRT_MAX_SPI_WORDS < 32U);
 
 struct gicv3_cpuif_state {
 	uint64_t icc_sre_el1;
@@ -132,6 +131,8 @@ struct gicv3_phys_saved {
 
 struct __may_alias gicv3_state {
 	uint32_t gicd_ctlr;
+	uint32_t spi_pending_words;
+	uint32_t spi_active_words;
 	uint32_t spi_owned[GICV3_VIRT_MAX_SPI_WORDS];
 	uint32_t vspi_mask[GICV3_VIRT_MAX_SPI_WORDS];
 	uint32_t spi_enable[GICV3_VIRT_MAX_SPI_WORDS];
@@ -199,6 +200,37 @@ static inline size_t gicv3_spi_word(uint32_t intid)
 static inline uint32_t gicv3_spi_mask(uint32_t intid)
 {
 	return UINT32_C(1) << ((intid - GICV3_VIRT_SPI_BASE) % 32U);
+}
+
+/* Maintain both scan masks under the distributor lock, including held levels. */
+static inline void gicv3_spi_update_words(struct gicv3_state *gic, size_t word)
+{
+	uint32_t bit = gicv3_bit32((uint32_t)word + 1U);
+
+	if ((gic->spi_pending[word] | gic->spi_level[word]) != 0U) {
+		gic->spi_pending_words |= bit;
+	} else {
+		gic->spi_pending_words &= ~bit;
+	}
+	if (gic->spi_active[word] != 0U) {
+		gic->spi_active_words |= bit;
+	} else {
+		gic->spi_active_words &= ~bit;
+	}
+}
+
+static inline void gicv3_spi_set_pending(struct gicv3_state *gic, uint32_t irq)
+{
+	size_t word = gicv3_spi_word(irq);
+
+	gic->spi_pending[word] |= gicv3_spi_mask(irq);
+	gic->spi_pending_words |= gicv3_bit32((uint32_t)word + 1U);
+}
+
+static inline void gicv3_spi_clear_pending(struct gicv3_state *gic, size_t word, uint32_t mask)
+{
+	gic->spi_pending[word] &= ~mask;
+	gicv3_spi_update_words(gic, word);
 }
 
 static inline bool gicv3_intid_is_spi(uint32_t intid)

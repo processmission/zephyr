@@ -390,6 +390,7 @@ static bool gicd_mmio_write(struct gicv3_virt_state *gic, uint32_t offset, size_
 		promoted = gicv3_promote_pending_word_locked(state, 0U,
 							     base_irq, shadow);
 		state->spi_pending[index] |= shadow & ~promoted;
+		gicv3_spi_update_words(state, index);
 		gicv3_spi_physical_set_pending_word_locked(state, index, mask);
 	} else if (gicd_spi_word(offset, (uint32_t)GIC_DIST_ICPENDR, size, &index)) {
 		uint32_t mask;
@@ -424,6 +425,7 @@ static bool gicd_mmio_write(struct gicv3_virt_state *gic, uint32_t offset, size_
 						     base, remaining);
 		}
 		state->spi_active[index] |= remaining;
+		gicv3_spi_update_words(state, index);
 		if (state->physical) {
 			state->spi_phys_active[index] |= mask & state->spi_owned[index];
 		}

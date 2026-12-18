@@ -406,7 +406,7 @@ static void write_guest(const struct gicv3_cpu_state *cpu, uint64_t host_sre_el2
 	}
 }
 
-static void write_guest_lrs(struct gicv3_cpu_state *cpu)
+static void write_guest_lrs(struct gicv3_cpu_state *cpu, uint64_t old_hcr)
 {
 	struct gicv3_cpuif_state *state = &cpu->cpuif;
 
@@ -414,7 +414,6 @@ static void write_guest_lrs(struct gicv3_cpu_state *cpu)
 		uint64_t lr = state->ich_lr_el2[index];
 		uint32_t irq = gicv3_lr_vintid(lr);
 
-		state->loaded_lr_el2[index] = lr;
 		/*
 		 * A pending edge SGI needs no maintenance exit on EOI unless
 		 * another interrupt is waiting for a free list register. Restore
@@ -429,10 +428,22 @@ static void write_guest_lrs(struct gicv3_cpu_state *cpu)
 				lr |= ICH_LR_EL2_EOI;
 			}
 		}
-		lr_write(index, lr);
+		if (!state->resident || state->loaded_lr_el2[index] != lr) {
+			lr_write(index, lr);
+			state->loaded_lr_el2[index] = lr;
+		}
 	}
-	write_sysreg(state->ich_hcr_el2, ICH_HCR_EL2);
+	if (!state->resident || state->ich_hcr_el2 != old_hcr) {
+		write_sysreg(state->ich_hcr_el2, ICH_HCR_EL2);
+	}
 	barrier_isync_fence_full();
+}
+
+static void read_guest_lrs(struct gicv3_cpuif_state *state)
+{
+	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
+		state->ich_lr_el2[index] = lr_read(index);
+	}
 }
 
 static void read_guest(struct gicv3_cpuif_state *state)
@@ -448,9 +459,7 @@ static void read_guest(struct gicv3_cpuif_state *state)
 		state->ich_ap0r_el2[index] = ap0r_read(index);
 		state->ich_ap1r_el2[index] = ap1r_read(index);
 	}
-	for (size_t index = 0U; index < (size_t)state->lr_count; index++) {
-		state->ich_lr_el2[index] = lr_read(index);
-	}
+	read_guest_lrs(state);
 }
 
 static void restore_host(const struct gicv3_host_state *host)
@@ -636,7 +645,7 @@ static void irq_clear_pending(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.pending &= ~gicv3_bit32(irq);
 	} else {
-		gic->spi_pending[gicv3_spi_word(irq)] &= ~gicv3_spi_mask(irq);
+		gicv3_spi_clear_pending(gic, gicv3_spi_word(irq), gicv3_spi_mask(irq));
 	}
 }
 
@@ -646,7 +655,10 @@ static void irq_clear_software_active(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.active &= ~gicv3_bit32(irq);
 	} else {
-		gic->spi_active[gicv3_spi_word(irq)] &= ~gicv3_spi_mask(irq);
+		size_t word = gicv3_spi_word(irq);
+
+		gic->spi_active[word] &= ~gicv3_spi_mask(irq);
+		gicv3_spi_update_words(gic, word);
 	}
 }
 
@@ -656,7 +668,10 @@ static void irq_set_software_active(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.active |= gicv3_bit32(irq);
 	} else if (gicv3_intid_is_spi(irq)) {
-		gic->spi_active[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		size_t word = gicv3_spi_word(irq);
+
+		gic->spi_active[word] |= gicv3_spi_mask(irq);
+		gicv3_spi_update_words(gic, word);
 	} else {
 		/* Unused INTID range. */
 	}
@@ -790,13 +805,18 @@ static uint32_t irq_scan_word(const struct gicv3_state *gic, uint32_t cpu,
 	return pending & accessible & enable & ~active;
 }
 
-/* Pop the lowest INTID from a scan word mask. */
-static uint32_t irq_scan_next(uint32_t *bits, size_t word)
+static uint32_t pop_lowest_bit(uint32_t *bits)
 {
 	uint32_t bit = (uint32_t)find_lsb_set(*bits) - 1U;
 
 	*bits &= *bits - 1U;
-	return ((uint32_t)word * GICV3_VIRT_PPI_COUNT) + bit;
+	return bit;
+}
+
+/* Pop the lowest INTID from a scan word mask. */
+static uint32_t irq_scan_next(uint32_t *bits, size_t word)
+{
+	return ((uint32_t)word * GICV3_VIRT_PPI_COUNT) + pop_lowest_bit(bits);
 }
 
 /*
@@ -808,8 +828,10 @@ static uint32_t irq_scan_next(uint32_t *bits, size_t word)
 static void inject_software_active(struct gicv3_state *gic, uint32_t index)
 {
 	struct gicv3_cpuif_state *state = &gicv3_cpu_data(gic, index)->cpuif;
+	uint32_t words = gic->spi_active_words | 1U;
 
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word, GICV3_IRQ_SCAN_ACTIVE);
 
 		while (bits != 0U) {
@@ -864,8 +886,10 @@ static uint32_t select_pending(const struct gicv3_state *gic, uint32_t index)
 {
 	uint32_t selected = GICV3_VIRT_MAX_INTID;
 	uint8_t selected_priority = GICV3_VIRT_IDLE_PRIORITY;
+	uint32_t words = gic->spi_pending_words | 1U;
 
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word,
 					      GICV3_IRQ_SCAN_INJECTABLE);
 
@@ -890,7 +914,10 @@ static uint8_t running_priority(const struct gicv3_cpuif_state *state);
 
 static bool irq_has_software_active(const struct gicv3_state *gic, uint32_t index)
 {
-	for (size_t word = 0U; word < GICV3_VIRT_IRQ_WORDS; word++) {
+	uint32_t words = gic->spi_active_words | 1U;
+
+	while (words != 0U) {
+		size_t word = pop_lowest_bit(&words);
 		uint32_t bits = irq_scan_word(gic, index, word, GICV3_IRQ_SCAN_ACTIVE);
 
 		while (bits != 0U) {
@@ -943,7 +970,6 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 {
 	struct gicv3_cpu_state *cpu = gicv3_cpu_data(gic, index);
 	struct gicv3_cpuif_state *state = &cpu->cpuif;
-	uint8_t run_prio;
 	bool deliverable;
 
 	deliverable = gic->lifecycle &&
@@ -997,7 +1023,6 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 	 * state, spilling an active-only software LR back to the distributor
 	 * shadow when needed so restored active state cannot starve delivery.
 	 */
-	run_prio = running_priority(state);
 	for (size_t injected = 0U; injected < (size_t)state->lr_count; injected++) {
 		uint32_t selected = select_pending(gic, index);
 		size_t slot;
@@ -1013,7 +1038,8 @@ static void inject_pending(struct gicv3_state *gic, uint32_t index)
 			}
 		}
 		if (slot == (size_t)state->lr_count) {
-			if (irq_priority(gic, index, selected) >= run_prio) {
+			if (state->restored_lrs == 0U ||
+			    irq_priority(gic, index, selected) >= running_priority(state)) {
 				break;
 			}
 			slot = spill_software_active_lr(gic, index);
@@ -1489,7 +1515,7 @@ int gicv3_virt_cpuif_load(
 	read_host(host_state);
 	pe_maintenance_enable(state->maintenance_irq);
 	write_guest(gicv3_cpu_data(gic_state, cpu), host_state->icc_sre_el2);
-	write_guest_lrs(gicv3_cpu_data(gic_state, cpu));
+	write_guest_lrs(gicv3_cpu_data(gic_state, cpu), host_state->ich_hcr_el2);
 	state->resident_mpidr = mpidr;
 	state->host_cookie = host_cookie_encode(host);
 	state->resident = true;
@@ -1506,7 +1532,7 @@ static void irq_set_pending(struct gicv3_state *gic, uint32_t cpu,
 	if (irq < 32U) {
 		gicv3_cpu_data(gic, cpu)->private.pending |= gicv3_bit32(irq);
 	} else if (gicv3_intid_is_spi(irq)) {
-		gic->spi_pending[gicv3_spi_word(irq)] |= gicv3_spi_mask(irq);
+		gicv3_spi_set_pending(gic, irq);
 	} else {
 		/* Unused INTID range. */
 	}
@@ -1546,19 +1572,22 @@ static int cpuif_update(struct gicv3_virt_state *gic, uint32_t cpu,
 		return -EINVAL;
 	}
 
-	if (refill && gic_state->sync_owner >= 0) {
-		k_spin_unlock(&gic_state->lock, key);
-		return -EAGAIN;
-	}
-	read_guest(state);
 	if (refill) {
-		/* Keep the PE claim, VMCR and active priorities in place. */
+		uint64_t old_hcr = state->ich_hcr_el2;
+
+		/* Spilling restored active LRs needs the live priorities from a full save. */
+		if (gic_state->sync_owner >= 0 || state->restored_lrs != 0U) {
+			k_spin_unlock(&gic_state->lock, key);
+			return -EAGAIN;
+		}
+		read_guest_lrs(state);
 		reconcile_lrs(gic_state, cpu, cleared_ppis, released_spis);
 		inject_pending(gic_state, cpu);
-		write_guest_lrs(gicv3_cpu_data(gic_state, cpu));
+		write_guest_lrs(gicv3_cpu_data(gic_state, cpu), old_hcr);
 		k_spin_unlock(&gic_state->lock, key);
 		return 0;
 	}
+	read_guest(state);
 	/*
 	 * The live list registers now belong to the Host again.  Retire the
 	 * residency before restore_host() overwrites them so the completion
@@ -1594,6 +1623,11 @@ static void reconcile_lrs(struct gicv3_state *gic_state, uint32_t cpu,
 		bool loaded_active = (loaded & ICH_LR_EL2_STATE_ACTIVE) != 0ULL;
 		bool current_pending = (current & ICH_LR_EL2_STATE_PENDING) != 0ULL;
 		bool current_active = (current & ICH_LR_EL2_STATE_ACTIVE) != 0ULL;
+
+		/* Compare refill writes with the live LR, even for a repeated INTID. */
+		if (state->resident) {
+			state->loaded_lr_el2[index] = current;
+		}
 
 		/* A pending LR may have been acknowledged and reactivated in hardware. */
 		if (loaded_pending || !current_active) {
