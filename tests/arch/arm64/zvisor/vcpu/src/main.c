@@ -24,7 +24,7 @@
 
 #if defined(CONFIG_ZVISOR_ARM64)
 #include "guest_layout.h"
-#include "arch/arm64/arm64.h"
+#include "zvisor/arm64.h"
 static bool boot_cntp_disarm;
 #endif
 

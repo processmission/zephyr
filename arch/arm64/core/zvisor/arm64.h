@@ -19,9 +19,9 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/zvisor/internal/arch.h>
 
-#include "zvisor/stage2.h"
-#include "zvisor/switch.h"
-#include "zvisor/vtimer.h"
+#include "stage2.h"
+#include "switch.h"
+#include "vtimer.h"
 
 #ifdef __cplusplus
 extern "C" {

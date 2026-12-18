@@ -167,5 +167,5 @@ One successful auto-start can coexist with a failed VM.
 | Guest creation fails | For `-ENOTSUP` check EL2, CPU PARange and cache maintenance. Check PA width and alignment for invalid mappings. Size `CONFIG_ZVISOR_ARM64_STAGE2_MAX_TABLES` for roots plus children. |
 | Only high SPIs fail | Convert the SPI offset to an INTID and check all three exclusive limits in the checklist. The GIC unit test overrides the production default. |
 | One big.LITTLE cluster stalls | Compare full MPIDR affinity with GICR affinity and PSCI targets. Trace `CNTHCTL_EL2` on that CPU through `arch/arm64/core/zvisor/switch.c` (Guest `EL1PCTEN`, Host restore). |
-| Only secondaries lose PPIs | Trace `K_SMP_CPU_INIT(zvisor_arch_secondary_cpu_init)` in `subsys/zvisor/arch/arm64/arm64.c` before scheduling. Check banked maintenance and timer priorities and enables on each redistributor. |
+| Only secondaries lose PPIs | Trace `K_SMP_CPU_INIT(zvisor_arch_secondary_cpu_init)` in `arch/arm64/core/zvisor/arm64.c` before scheduling. Check banked maintenance and timer priorities and enables on each redistributor. |
 | UART garbles after handoff | Stop Host writers, drain TX through transmitter empty, then verify DesignWare BUSY is clear before changing LCR or divisors. Check LCR readback, clock, baud and register stride. |
