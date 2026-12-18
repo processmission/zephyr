@@ -32,7 +32,6 @@ struct vm_observer {
 static struct vm_observer observers[SAMPLE_VM_SLOTS];
 static size_t observer_count;
 static size_t observer_vcpu_count;
-static int observer_error;
 
 static uintptr_t vm_ram_base(uint32_t id)
 {
@@ -45,7 +44,7 @@ static uintptr_t vm_ram_base(uint32_t id)
 	return 0U;
 }
 
-static void observe_vm(const struct zvisor_vm *vm, void *user_data)
+static int observe_vm(const struct zvisor_vm *vm, void *user_data)
 {
 	struct zvisor_vm_status status;
 	uintptr_t base;
@@ -53,22 +52,16 @@ static void observe_vm(const struct zvisor_vm *vm, void *user_data)
 	int ret;
 
 	ARG_UNUSED(user_data);
-	if (observer_error != 0) {
-		return;
-	}
 	if (observer_count >= ARRAY_SIZE(observers)) {
-		observer_error = -ENOSPC;
-		return;
+		return -ENOSPC;
 	}
 	ret = zvisor_vm_status_get(vm, &status);
 	if (ret != 0) {
-		observer_error = ret;
-		return;
+		return ret;
 	}
 	base = vm_ram_base(status.id);
 	if (base == 0U) {
-		observer_error = -ENODEV;
-		return;
+		return -ENODEV;
 	}
 	/* The Guest publishes these words with its MMU off. */
 	k_mem_map_phys_bare(&mapped, base + SAMPLE_STATUS_OFFSET,
@@ -81,6 +74,7 @@ static void observe_vm(const struct zvisor_vm *vm, void *user_data)
 	observers[observer_count].vcpu_count = status.vcpu_count;
 	observer_vcpu_count += status.vcpu_count;
 	observer_count++;
+	return 0;
 }
 
 static bool guest_ready(const struct vm_observer *observer)
@@ -153,8 +147,7 @@ int main(void)
 	}
 
 	ret = zvisor_vm_foreach(observe_vm, NULL);
-	if (ret != 0 || observer_error != 0 || observer_count == 0U) {
-		ret = ret != 0 ? ret : observer_error;
+	if (ret != 0 || observer_count == 0U) {
 		if (ret == 0) {
 			ret = -ENOENT;
 		}

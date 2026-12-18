@@ -54,7 +54,8 @@ ZTEST(zvisor_vm_lifecycle, test_guest_fault_quiesces_before_publication)
 	zassert_true(zvisor_vm_fault_pending(test_vm));
 	zassert_equal(guest_status(GUEST_UNEXPECTED), 0U);
 	zassert_equal(zvisor_vm_stop(test_vm), -EIO);
-	zassert_not_equal(zvisor_vm_start(test_vm), 0);
+	zassert_equal(zvisor_vm_start(test_vm), -EIO);
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_FAULTED);
 	zassert_ok(zvisor_vm_reset(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 	zassert_false(zvisor_vm_fault_pending(test_vm));
@@ -98,8 +99,10 @@ ZTEST(zvisor_vm_lifecycle, test_reset_state_matrix)
 	zassert_ok(zvisor_vm_destroy(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_DEFINED);
 	zassert_ok(zvisor_vm_destroy(test_vm));
-	zassert_equal(zvisor_vm_start(test_vm), -EACCES);
-	zassert_equal(zvisor_vm_reset(test_vm), -EACCES);
+	zassert_equal(zvisor_vm_fault_wait(test_vm, K_NO_WAIT), -ECANCELED);
+	zassert_equal(zvisor_vm_fault_wait(test_vm, K_MSEC(50)), -ECANCELED);
+	zassert_equal(zvisor_vm_start(test_vm), -EPERM);
+	zassert_equal(zvisor_vm_reset(test_vm), -EPERM);
 	zassert_ok(zvisor_vm_create(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
 	zassert_equal(zvisor_vm_create(test_vm), -EALREADY);
@@ -214,6 +217,116 @@ ZTEST(zvisor_vm_lifecycle, test_multi_cycle_clean_restart)
 
 	zassert_ok(zvisor_vm_stop(test_vm));
 	check_quiescence(ZVISOR_VM_STOPPED);
+}
+
+struct isr_api_results {
+	struct k_sem done;
+	int create_ret;
+	int start_ret;
+	int stop_ret;
+	int reset_ret;
+	int destroy_ret;
+	int poll_ret;
+	int block_ret;
+};
+
+static void isr_api_check_expiry(struct k_timer *timer)
+{
+	struct isr_api_results *res = k_timer_user_data_get(timer);
+
+	res->create_ret = zvisor_vm_create(test_vm);
+	res->start_ret = zvisor_vm_start(test_vm);
+	res->stop_ret = zvisor_vm_stop(test_vm);
+	res->reset_ret = zvisor_vm_reset(test_vm);
+	res->destroy_ret = zvisor_vm_destroy(test_vm);
+	res->poll_ret = zvisor_vm_fault_wait(test_vm, K_NO_WAIT);
+	res->block_ret = zvisor_vm_fault_wait(test_vm, K_MSEC(1));
+	k_sem_give(&res->done);
+}
+
+ZTEST(zvisor_vm_lifecycle, test_isr_context_guards)
+{
+	struct isr_api_results res = {};
+	struct k_timer timer;
+
+	k_sem_init(&res.done, 0, 1);
+	k_timer_init(&timer, isr_api_check_expiry, NULL);
+	k_timer_user_data_set(&timer, &res);
+	k_timer_start(&timer, K_MSEC(1), K_NO_WAIT);
+	zassert_ok(k_sem_take(&res.done, TIMEOUT));
+	zassert_ok(k_timer_cleanup(&timer));
+
+	zassert_equal(res.create_ret, -EINVAL);
+	zassert_equal(res.start_ret, -EINVAL);
+	zassert_equal(res.stop_ret, -EINVAL);
+	zassert_equal(res.reset_ret, -EINVAL);
+	zassert_equal(res.destroy_ret, -EINVAL);
+	zassert_equal(res.poll_ret, -EAGAIN);
+	zassert_equal(res.block_ret, -EINVAL);
+}
+
+struct fault_wait_ctx {
+	struct k_sem started;
+	struct k_sem done;
+	int ret;
+};
+
+static void fault_waiter_entry(void *p1, void *p2, void *p3)
+{
+	struct fault_wait_ctx *ctx = p1;
+
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	k_sem_give(&ctx->started);
+	ctx->ret = zvisor_vm_fault_wait(test_vm, K_FOREVER);
+	k_sem_give(&ctx->done);
+}
+
+ZTEST(zvisor_vm_lifecycle, test_fault_wait_wakes_on_destroy)
+{
+	static K_THREAD_STACK_DEFINE(waiter_stack, 2048);
+	static struct k_thread waiter_thread;
+	struct fault_wait_ctx ctx = {};
+
+	k_sem_init(&ctx.started, 0, 1);
+	k_sem_init(&ctx.done, 0, 1);
+	k_thread_create(&waiter_thread, waiter_stack, K_THREAD_STACK_SIZEOF(waiter_stack),
+			fault_waiter_entry, &ctx, NULL, NULL,
+			K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
+	zassert_ok(k_sem_take(&ctx.started, TIMEOUT));
+	k_msleep(10);
+	zassert_ok(zvisor_vm_destroy(test_vm));
+	zassert_ok(k_sem_take(&ctx.done, TIMEOUT));
+	zassert_equal(ctx.ret, -ECANCELED);
+	zassert_ok(k_thread_join(&waiter_thread, TIMEOUT));
+}
+
+ZTEST(zvisor_vm_lifecycle, test_stop_reports_eio_when_fault_latched)
+{
+	vm_start_guest();
+	wait_for_boot();
+	zassert_true(zvisor_vm_fault_request(test_vm));
+	zassert_equal(zvisor_vm_stop(test_vm), -EIO);
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_FAULTED);
+	zassert_ok(zvisor_vm_reset(test_vm));
+	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_READY);
+}
+
+static int stop_early_cb(const struct zvisor_vm *vm, void *user_data)
+{
+	size_t *seen = user_data;
+
+	ARG_UNUSED(vm);
+	(*seen)++;
+	return 42;
+}
+
+ZTEST(zvisor_vm_lifecycle, test_foreach_stops_early_and_propagates)
+{
+	size_t seen = 0U;
+
+	zassert_equal(zvisor_vm_foreach(stop_early_cb, &seen), 42);
+	zassert_equal(seen, 1U);
 }
 
 ZTEST_SUITE(zvisor_vm_lifecycle, NULL, vm_runtime_setup, vm_runtime_before,

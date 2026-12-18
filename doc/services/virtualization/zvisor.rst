@@ -242,11 +242,11 @@ Initialization and state machine
 ZVisor registers its initialization hook unconditionally at the ``SMP`` init
 level (:kconfig:option:`CONFIG_ZVISOR_SYS_INIT_PRIORITY`, default ``999``).
 Once initialization succeeds, accepted VMs enter ``ZVISOR_VM_DEFINED`` and
-:c:func:`zvisor_vm_is_initialized` returns ``true`` for every accepted VM across
-all lifecycle states (and ``false`` before initialization completes, after a
-rollback, or for ``NULL``). When :kconfig:option:`CONFIG_ZVISOR_AUTO_START` is
-enabled (the default), ZVisor automatically creates and starts every accepted VM
-during boot.
+become discoverable through :c:func:`zvisor_vm_get_by_id` and
+:c:func:`zvisor_vm_foreach` (querying an uninitialized handle with
+:c:func:`zvisor_vm_status_get` returns ``-ENODEV``). When
+:kconfig:option:`CONFIG_ZVISOR_AUTO_START` is enabled (the default), ZVisor
+automatically creates and starts every accepted VM during boot.
 
 .. mermaid::
    :caption: ZVisor VM lifecycle states
@@ -285,9 +285,50 @@ during boot.
   ``ZVISOR_VM_DEFINED``. Destroying a ``ZVISOR_VM_DEFINED`` VM returns ``0``
   without changes. The static handle remains valid for a later
   :c:func:`zvisor_vm_create`.
-* A failure while rebuilding the VM during reset, or while releasing
-  architecture resources during destroy, leaves the VM in
-  ``ZVISOR_VM_FAULTED``.
+* A failure while rolling back :c:func:`zvisor_vm_create`, rebuilding the VM
+  during :c:func:`zvisor_vm_reset`, or releasing architecture resources during
+  :c:func:`zvisor_vm_destroy` leaves the VM in ``ZVISOR_VM_FAULTED``. Call
+  :c:func:`zvisor_vm_destroy` to release any remaining resources.
+
+.. list-table:: ZVisor VM lifecycle transition matrix
+   :header-rows: 1
+
+   * - Current state
+     - ``create()``
+     - ``start()``
+     - ``stop()``
+     - ``reset()``
+     - ``destroy()``
+   * - ``DEFINED``
+     - ``READY`` (``0``)
+     - ``-EPERM``
+     - ``DEFINED`` (``0``)
+     - ``-EPERM``
+     - ``DEFINED`` (``0``)
+   * - ``READY``
+     - ``-EALREADY``
+     - ``RUNNING`` (``0``)
+     - ``READY`` (``0``)
+     - ``READY`` (``0``)
+     - ``DEFINED`` (``0``)
+   * - ``RUNNING``
+     - ``-EALREADY``
+     - ``-EALREADY`` (``-EIO`` if fault latched)
+     - ``STOPPED`` (``0``; ``-EIO`` if faulted)
+     - ``READY`` (``0``)
+     - ``DEFINED`` (``0``)
+   * - ``STOPPED``
+     - ``-EALREADY``
+     - ``RUNNING`` (``0``, rebuilds)
+     - ``STOPPED`` (``0``)
+     - ``READY`` (``0``)
+     - ``DEFINED`` (``0``)
+   * - ``FAULTED``
+     - ``-EALREADY``
+     - ``-EIO``
+     - ``-EIO``
+     - ``READY`` (``0``, clears fault)
+     - ``DEFINED`` (``0``)
 
 Application control example
 ===========================
@@ -318,6 +359,15 @@ code manages VM startup and fault recovery through
 
            ret = zvisor_vm_create(vm);
            if (ret != 0) {
+                   struct zvisor_vm_status status;
+
+                   if (ret != -EALREADY &&
+                       zvisor_vm_status_get(vm, &status) == 0 &&
+                       status.state == ZVISOR_VM_FAULTED) {
+                           int cleanup = zvisor_vm_destroy(vm);
+
+                           return (cleanup != 0) ? cleanup : ret;
+                   }
                    return ret;
            }
 

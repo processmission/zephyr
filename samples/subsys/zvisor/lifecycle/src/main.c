@@ -33,7 +33,6 @@ struct vm_entry {
 struct vm_list {
 	struct vm_entry entries[SAMPLE_VM_SLOTS];
 	size_t count;
-	int err;
 };
 
 static uintptr_t vm_ram_base(uint32_t id)
@@ -48,7 +47,7 @@ static uintptr_t vm_ram_base(uint32_t id)
 	}
 }
 
-static void collect_vm(const struct zvisor_vm *vm, void *user_data)
+static int collect_vm(const struct zvisor_vm *vm, void *user_data)
 {
 	struct vm_list *list = user_data;
 	struct zvisor_vm_status status;
@@ -56,28 +55,21 @@ static void collect_vm(const struct zvisor_vm *vm, void *user_data)
 	uint8_t *mapped;
 	int ret;
 
-	if (list->err != 0) {
-		return;
-	}
 	if (list->count >= ARRAY_SIZE(list->entries)) {
-		list->err = -ENOSPC;
-		return;
+		return -ENOSPC;
 	}
 
 	ret = zvisor_vm_status_get(vm, &status);
 	if (ret != 0) {
-		list->err = ret;
-		return;
+		return ret;
 	}
 	if (status.state != ZVISOR_VM_DEFINED) {
-		list->err = -EALREADY;
-		return;
+		return -EALREADY;
 	}
 
 	base = vm_ram_base(status.id);
 	if (base == 0U) {
-		list->err = -ENODEV;
-		return;
+		return -ENODEV;
 	}
 
 	k_mem_map_phys_bare(&mapped, base + LIFECYCLE_HEARTBEAT_OFFSET,
@@ -88,6 +80,7 @@ static void collect_vm(const struct zvisor_vm *vm, void *user_data)
 	list->entries[list->count].hb = (volatile struct lifecycle_heartbeat *)mapped;
 	list->entries[list->count].id = status.id;
 	list->count++;
+	return 0;
 }
 
 static uint32_t read_heartbeat(const struct vm_entry *entry, bool *valid)
@@ -221,8 +214,8 @@ int main(void)
 	}
 
 	ret = zvisor_vm_foreach(collect_vm, &list);
-	if ((ret != 0) || (list.err != 0) || (list.count == 0U)) {
-		ret = (ret != 0) ? ret : ((list.err != 0) ? list.err : -ENOENT);
+	if ((ret != 0) || (list.count == 0U)) {
+		ret = (ret != 0) ? ret : -ENOENT;
 		printk("VM discovery failed (%d)\n", ret);
 		return ret;
 	}

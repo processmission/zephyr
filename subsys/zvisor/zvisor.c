@@ -88,7 +88,10 @@ int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data)
 	}
 
 	STRUCT_SECTION_FOREACH(zvisor_vm, vm) {
-		cb(vm, user_data);
+		ret = cb(vm, user_data);
+		if (ret != 0) {
+			return ret;
+		}
 	}
 
 	return 0;
@@ -220,7 +223,6 @@ static int zvisor_init(void)
 	}
 
 finish:
-	(void)atomic_set(&zvisor_boot.state, ZVISOR_BOOT_DONE);
 	if (zvisor_boot.vms_err == 0) {
 		if (ret == 0) {
 			zvisor_cpu_release(zvisor_boot.host_mask);
@@ -231,6 +233,7 @@ finish:
 			}
 		}
 	}
+	(void)atomic_set(&zvisor_boot.state, ZVISOR_BOOT_DONE);
 
 	if (ret != 0) {
 		LOG_ERR("initialization failed (%d)", ret);

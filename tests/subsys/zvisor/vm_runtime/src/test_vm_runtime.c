@@ -46,10 +46,11 @@ void send_command(uint8_t command)
 		word, ROUND_UP(sizeof(uint32_t), CONFIG_DCACHE_LINE_SIZE)));
 }
 
-static void collect_vm(const struct zvisor_vm *found, void *unused)
+static int collect_vm(const struct zvisor_vm *found, void *unused)
 {
 	ARG_UNUSED(unused);
 	test_vm = found;
+	return 0;
 }
 
 void *vm_runtime_setup(void)

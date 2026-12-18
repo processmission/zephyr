@@ -38,15 +38,6 @@ struct zvisor_vm_arch;
  * @{
  */
 
-/**
- * @brief Convert a VM lifecycle state to its bitmask flag.
- *
- * @param state Lifecycle state enumerator from @ref zvisor_vm_state.
- *
- * @return Single-bit mask corresponding to @p state.
- */
-#define ZVISOR_VM_STATE_BIT(state) BIT(state)
-
 /** Describe one Guest image embedded in the Host image. */
 struct zvisor_payload {
 	/** First byte of the embedded image. */
@@ -131,7 +122,7 @@ struct zvisor_vm_data {
 	struct k_spinlock lock;
 	/** Serializes complete lifecycle transactions. */
 	struct k_mutex control_mutex;
-	/** Persistent fault notification signaled when fault_pending or FAULTED is set. */
+	/** Persistent fault and teardown notification event for fault_wait(). */
 	struct k_event fault_event;
 	/** Last admitted operation completed while the VM was stopping. */
 	struct k_sem ops_drained;
@@ -198,6 +189,16 @@ static inline size_t zvisor_vm_index_get(const struct zvisor_vm *vm)
  * @param vm VM to wake.
  */
 void zvisor_vm_wake(const struct zvisor_vm *vm);
+
+/**
+ * @brief Check whether a VM handle has been initialized by ZVisor.
+ *
+ * @param vm VM handle to query.
+ *
+ * @retval true ZVisor has initialized @p vm.
+ * @retval false System initialization has not completed, failed, or @p vm is NULL.
+ */
+bool zvisor_vm_is_initialized(const struct zvisor_vm *vm);
 
 /**
  * @brief Read a VM's lifecycle state.

@@ -141,13 +141,14 @@ static void print_vm_devinfo(const struct shell *sh, const struct zvisor_vm *vm)
 	print_devices(sh, vm);
 }
 
-static void print_all_vm_devinfo(const struct zvisor_vm *vm, void *user_data)
+static int print_all_vm_devinfo(const struct zvisor_vm *vm, void *user_data)
 {
 	struct zvisor_shell_user_data *data = user_data;
 	size_t *count = data->user_data;
 
 	print_vm_devinfo(data->sh, vm);
 	(*count)++;
+	return 0;
 }
 
 static int cmd_devinfo(const struct shell *sh, size_t argc, char **argv)

@@ -267,7 +267,7 @@ ZTEST(zvisor_shell, test_reports_start_errors)
 
 	zassert_ok(zvisor_vm_destroy(shell_vm));
 	reset_output(sh);
-	zassert_equal(shell_execute_cmd(sh, "zvisor start vm0"), -EACCES);
+	zassert_equal(shell_execute_cmd(sh, "zvisor start vm0"), -EPERM);
 	zassert_true(output_contains(sh, "start vm0 failed:"));
 	zassert_false(output_contains(sh, "started: vm0"));
 	zassert_equal(zvisor_vm_state_get(shell_vm), ZVISOR_VM_DEFINED);

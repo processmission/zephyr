@@ -8,16 +8,14 @@
 
 #include <zephyr/logging/log.h>
 
+#include "cpu.h"
 #include "zvisor_priv.h"
 #include "vcpu_thread.h"
 
 LOG_MODULE_REGISTER(zvisor_vm, CONFIG_ZVISOR_VM_LOG_LEVEL);
 
-#define VM_LIVE_STATES                                                    \
-	((uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_READY) |                 \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_RUNNING) |               \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_STOPPED) |               \
-	 (uint32_t)ZVISOR_VM_STATE_BIT(ZVISOR_VM_FAULTED))
+#define VM_FAULT_EVENT_FAULTED   BIT(0)
+#define VM_FAULT_EVENT_DESTROYED BIT(1)
 
 /* The requesting vCPU already closed admission and requested every vCPU to stop. */
 static void power_expire_locked(struct zvisor_vm_data *data)
@@ -27,7 +25,7 @@ static void power_expire_locked(struct zvisor_vm_data *data)
 	    sys_timepoint_expired(data->power_deadline)) {
 		data->power_action = ZVISOR_VM_POWER_NONE;
 		data->fault_pending = true;
-		(void)k_event_post(&data->fault_event, BIT(0));
+		(void)k_event_post(&data->fault_event, VM_FAULT_EVENT_FAULTED);
 	}
 }
 
@@ -52,12 +50,15 @@ void zvisor_vm_state_set(const struct zvisor_vm *vm, enum zvisor_vm_state state)
 	data->state = state;
 	data->stop_requested = false;
 	data->power_action = ZVISOR_VM_POWER_NONE;
-	if (state == ZVISOR_VM_READY || state == ZVISOR_VM_DEFINED) {
+	if (state == ZVISOR_VM_READY) {
 		data->fault_pending = false;
-		(void)k_event_clear(&data->fault_event, BIT(0));
+		(void)k_event_set(&data->fault_event, 0U);
+	} else if (state == ZVISOR_VM_DEFINED || state == ZVISOR_VM_STATE_UNSET) {
+		data->fault_pending = false;
+		(void)k_event_set(&data->fault_event, VM_FAULT_EVENT_DESTROYED);
 	} else if (state == ZVISOR_VM_FAULTED) {
 		data->fault_pending = true;
-		(void)k_event_post(&data->fault_event, BIT(0));
+		(void)k_event_set(&data->fault_event, VM_FAULT_EVENT_FAULTED);
 	} else {
 		/* Keep fault_pending unchanged for other states. */
 	}
@@ -115,7 +116,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
 	}
 	key = k_spin_lock(&vm->data->lock);
 	status->id = vm->config->id;
-	status->vcpu_count = vm->config->vcpu_count;
+	status->vcpu_count = (uint32_t)vm->config->vcpu_count;
 	status->state = vm->data->state;
 	status->fault_pending = vm->data->fault_pending;
 	k_spin_unlock(&vm->data->lock, key);
@@ -124,8 +125,6 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
 
 int zvisor_vm_fault_wait(const struct zvisor_vm *vm, k_timeout_t timeout)
 {
-	k_spinlock_key_t key;
-	bool faulted;
 	uint32_t events;
 
 	if (vm == NULL || vm->data == NULL) {
@@ -137,21 +136,16 @@ int zvisor_vm_fault_wait(const struct zvisor_vm *vm, k_timeout_t timeout)
 	if (!zvisor_vm_is_initialized(vm)) {
 		return -ENODEV;
 	}
-	key = k_spin_lock(&vm->data->lock);
-	faulted = vm->data->fault_pending ||
-		  vm->data->state == ZVISOR_VM_FAULTED;
-	if (!faulted) {
-		(void)k_event_clear(&vm->data->fault_event, BIT(0));
-	}
-	k_spin_unlock(&vm->data->lock, key);
-	if (faulted) {
+	events = k_event_wait(&vm->data->fault_event,
+			      VM_FAULT_EVENT_FAULTED | VM_FAULT_EVENT_DESTROYED,
+			      false, timeout);
+	if ((events & VM_FAULT_EVENT_FAULTED) != 0U) {
 		return 0;
 	}
-	if (K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
-		return -EAGAIN;
+	if ((events & VM_FAULT_EVENT_DESTROYED) != 0U) {
+		return -ECANCELED;
 	}
-	events = k_event_wait(&vm->data->fault_event, BIT(0), false, timeout);
-	return (events & BIT(0)) != 0U ? 0 : -ETIMEDOUT;
+	return K_TIMEOUT_EQ(timeout, K_NO_WAIT) ? -EAGAIN : -ETIMEDOUT;
 }
 
 bool zvisor_vm_fault_pending(const struct zvisor_vm *vm)
@@ -400,6 +394,7 @@ int zvisor_vm_prepare(const struct zvisor_vm *vm)
 	data->power_action = ZVISOR_VM_POWER_NONE;
 	data->stop_requested = false;
 	data->fault_pending = false;
+	(void)k_event_set(&data->fault_event, VM_FAULT_EVENT_DESTROYED);
 	k_spin_unlock(&data->lock, key);
 	LOG_DBG("vm%" PRIu32 ": prepared vcpus=%zu boot-vcpu=%" PRIu64,
 		vm->config->id, vm->config->vcpu_count,
@@ -450,7 +445,7 @@ static int vm_control_internal(const struct zvisor_vm *vm,
 {
 	int ret;
 
-	if (vm == NULL || vm->data == NULL) {
+	if (vm == NULL || vm->data == NULL || k_is_in_isr()) {
 		return -EINVAL;
 	}
 	if (atomic_get(&vm->data->managed) == 0) {
@@ -473,7 +468,7 @@ static int vm_control_internal(const struct zvisor_vm *vm,
 static int vm_control(const struct zvisor_vm *vm,
 		      int (*operation)(const struct zvisor_vm *target), const char *name)
 {
-	if (vm == NULL) {
+	if (vm == NULL || k_is_in_isr()) {
 		return -EINVAL;
 	}
 	if (!zvisor_vm_is_initialized(vm)) {
@@ -583,9 +578,6 @@ static int vm_destroy_locked(const struct zvisor_vm *vm)
 	if (state == ZVISOR_VM_DEFINED) {
 		return 0;
 	}
-	if ((VM_LIVE_STATES & (uint32_t)ZVISOR_VM_STATE_BIT(state)) == 0U) {
-		return -EALREADY;
-	}
 	ret = vm_stop_locked(vm);
 	if (ret != 0) {
 		return ret;
@@ -620,7 +612,7 @@ bool zvisor_vm_fault_request(const struct zvisor_vm *vm)
 		data->power_action = ZVISOR_VM_POWER_NONE;
 		data->stop_requested = true;
 		zvisor_vcpus_stop_locked(vm);
-		(void)k_event_post(&data->fault_event, BIT(0));
+		(void)k_event_post(&data->fault_event, VM_FAULT_EVENT_FAULTED);
 		latched = true;
 	}
 	k_spin_unlock(&data->lock, key);
@@ -708,7 +700,7 @@ static int vm_fault_finish_timeout(const struct zvisor_vm *vm,
 	vm->data->state = ZVISOR_VM_FAULTED;
 	vm->data->stop_requested = false;
 	vm->data->fault_pending = true;
-	(void)k_event_post(&vm->data->fault_event, BIT(0));
+	(void)k_event_set(&vm->data->fault_event, VM_FAULT_EVENT_FAULTED);
 	k_spin_unlock(&vm->data->lock, key);
 	LOG_DBG("vm%" PRIu32 ": fault entered after quiescence", vm->config->id);
 	return 0;
@@ -797,7 +789,7 @@ static int vm_stop_until(const struct zvisor_vm *vm, k_timepoint_t deadline)
 	vm->data->state = faulted ? ZVISOR_VM_FAULTED : ZVISOR_VM_STOPPED;
 	vm->data->fault_pending = faulted;
 	if (faulted) {
-		(void)k_event_post(&vm->data->fault_event, BIT(0));
+		(void)k_event_set(&vm->data->fault_event, VM_FAULT_EVENT_FAULTED);
 	}
 	vm->data->stop_requested = false;
 	vm->data->power_action = ZVISOR_VM_POWER_NONE;
@@ -840,7 +832,7 @@ static int vm_reset_locked(const struct zvisor_vm *vm)
 	int ret;
 
 	if (state == ZVISOR_VM_DEFINED) {
-		return -EACCES;
+		return -EPERM;
 	}
 	ret = vm_stop_locked(vm);
 	if (ret != 0) {
@@ -860,10 +852,16 @@ static int vm_reset_locked(const struct zvisor_vm *vm)
 
 static int vm_stop_request_locked(const struct zvisor_vm *vm)
 {
+	int ret;
+
 	if (zvisor_vm_state_get(vm) == ZVISOR_VM_FAULTED) {
 		return -EIO;
 	}
-	return vm_stop_locked(vm);
+	ret = vm_stop_locked(vm);
+	if (ret != 0) {
+		return ret;
+	}
+	return zvisor_vm_state_get(vm) == ZVISOR_VM_FAULTED ? -EIO : 0;
 }
 
 const char *zvisor_vm_state_str(enum zvisor_vm_state state)
@@ -886,15 +884,32 @@ const char *zvisor_vm_state_str(enum zvisor_vm_state state)
 
 static int vm_start_locked(const struct zvisor_vm *vm)
 {
-	enum zvisor_vm_state state = zvisor_vm_state_get(vm);
+	k_spinlock_key_t key;
+	enum zvisor_vm_state state;
+	bool fault_pending;
 	int ret;
 	int cleanup;
 
+	key = k_spin_lock(&vm->data->lock);
+	state = vm->data->state;
+	fault_pending = vm->data->fault_pending;
+	k_spin_unlock(&vm->data->lock, key);
+
 	if (state == ZVISOR_VM_DEFINED) {
-		return -EACCES;
+		return -EPERM;
+	}
+	if (state == ZVISOR_VM_FAULTED) {
+		return -EIO;
+	}
+	if (fault_pending) {
+		cleanup = zvisor_vm_fault_finish(vm);
+		return cleanup != 0 ? cleanup : -EIO;
 	}
 	if (state == ZVISOR_VM_RUNNING) {
 		return -EALREADY;
+	}
+	if (zvisor_cpu_handoff_aborted()) {
+		return -EBUSY;
 	}
 	if (state == ZVISOR_VM_STOPPED) {
 		ret = vm_rebuild_locked(vm);

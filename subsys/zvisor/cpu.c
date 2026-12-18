@@ -18,6 +18,9 @@
 
 LOG_MODULE_REGISTER(zvisor_cpu, CONFIG_ZVISOR_LOG_LEVEL);
 
+BUILD_ASSERT(CONFIG_MP_MAX_NUM_CPUS <= 32,
+	     "ZVisor CPU masks support at most 32 CPUs");
+
 #if defined(CONFIG_TIMESLICING) && ZVISOR_GENERATED_VCPU_COUNT > 0
 BUILD_ASSERT(CONFIG_TIMESLICE_SIZE == 0 ||
 	     MIN(CONFIG_ZVISOR_VCPU_THREAD_PRIORITY, CONFIG_NUM_PREEMPT_PRIORITIES - 1) <
@@ -29,6 +32,7 @@ BUILD_ASSERT(CONFIG_TIMESLICE_SIZE == 0 ||
 
 static struct k_thread handoff;
 static K_KERNEL_STACK_DEFINE(handoff_stack, CONFIG_MAIN_STACK_SIZE);
+static atomic_t handoff_aborted;
 
 struct boot_thread {
 	k_tid_t thread;
@@ -261,6 +265,8 @@ int zvisor_cpu_init(uint32_t *hosts)
 	unsigned int timer_cpu;
 	int ret;
 
+	(void)atomic_clear(&handoff_aborted);
+
 	for (size_t i = 0; i < ARRAY_SIZE(physical); i++) {
 		unsigned int cpu;
 
@@ -305,7 +311,13 @@ void zvisor_cpu_release(uint32_t hosts)
 void zvisor_cpu_abort(uint32_t hosts)
 {
 	if (hosts == 0U) {
+		(void)atomic_set(&handoff_aborted, 1);
 		k_thread_abort(&handoff);
 		(void)k_work_queue_unplug(&k_sys_work_q);
 	}
+}
+
+bool zvisor_cpu_handoff_aborted(void)
+{
+	return atomic_get(&handoff_aborted) != 0;
 }

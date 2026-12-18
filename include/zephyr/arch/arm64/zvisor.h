@@ -182,7 +182,7 @@ struct arm64_vcpu_context {
 	struct arm64_vcpu_exit exit;
 	const struct arm64_stage2 *stage2;
 	uint64_t vmpidr;
-	unsigned int lcpu;
+	uint32_t lcpu;
 	struct arm64_vtimer_regs vtimer;
 	struct arm64_el1_sysregs el1;
 	struct z_arm64_fp_context fp;

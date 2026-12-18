@@ -698,6 +698,9 @@ int zvisor_vcpu_threads_start(const struct zvisor_vm *vm)
 			return -EINVAL;
 		}
 	}
+	if (state == ZVISOR_VM_FAULTED) {
+		return -EIO;
+	}
 	if (state != ZVISOR_VM_READY && state != ZVISOR_VM_STOPPED &&
 	    state != ZVISOR_VM_RUNNING) {
 		return -EALREADY;

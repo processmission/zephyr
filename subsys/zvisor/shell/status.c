@@ -22,7 +22,7 @@ static int cmd_architecture(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
-static void print_status(const struct zvisor_vm *vm, void *user_data)
+static int print_status(const struct zvisor_vm *vm, void *user_data)
 {
 	struct zvisor_shell_user_data *data = user_data;
 	size_t *count = data->user_data;
@@ -32,6 +32,7 @@ static void print_status(const struct zvisor_vm *vm, void *user_data)
 		    zvisor_vm_state_str(zvisor_vm_state_get(vm)),
 		    vm->config->vcpu_count);
 	(*count)++;
+	return 0;
 }
 
 static int cmd_status(const struct shell *sh, size_t argc, char **argv)
