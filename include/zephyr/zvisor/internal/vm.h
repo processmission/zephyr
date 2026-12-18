@@ -122,7 +122,7 @@ struct zvisor_vm_data {
 	struct k_spinlock lock;
 	/** Serializes complete lifecycle transactions. */
 	struct k_mutex control_mutex;
-	/** Persistent fault notification signaled when fault_pending or FAULTED is set. */
+	/** Persistent fault and teardown notification event for fault_wait(). */
 	struct k_event fault_event;
 	/** Last admitted operation completed while the VM was stopping. */
 	struct k_sem ops_drained;

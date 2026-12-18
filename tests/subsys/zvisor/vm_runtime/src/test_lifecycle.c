@@ -99,6 +99,8 @@ ZTEST(zvisor_vm_lifecycle, test_reset_state_matrix)
 	zassert_ok(zvisor_vm_destroy(test_vm));
 	zassert_equal(zvisor_vm_state_get(test_vm), ZVISOR_VM_DEFINED);
 	zassert_ok(zvisor_vm_destroy(test_vm));
+	zassert_equal(zvisor_vm_fault_wait(test_vm, K_NO_WAIT), -ECANCELED);
+	zassert_equal(zvisor_vm_fault_wait(test_vm, K_MSEC(50)), -ECANCELED);
 	zassert_equal(zvisor_vm_start(test_vm), -EPERM);
 	zassert_equal(zvisor_vm_reset(test_vm), -EPERM);
 	zassert_ok(zvisor_vm_create(test_vm));
@@ -215,6 +217,42 @@ ZTEST(zvisor_vm_lifecycle, test_multi_cycle_clean_restart)
 
 	zassert_ok(zvisor_vm_stop(test_vm));
 	check_quiescence(ZVISOR_VM_STOPPED);
+}
+
+struct fault_wait_ctx {
+	struct k_sem started;
+	struct k_sem done;
+	int ret;
+};
+
+static void fault_waiter_entry(void *p1, void *p2, void *p3)
+{
+	struct fault_wait_ctx *ctx = p1;
+
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	k_sem_give(&ctx->started);
+	ctx->ret = zvisor_vm_fault_wait(test_vm, K_FOREVER);
+	k_sem_give(&ctx->done);
+}
+
+ZTEST(zvisor_vm_lifecycle, test_fault_wait_wakes_on_destroy)
+{
+	static K_THREAD_STACK_DEFINE(waiter_stack, 2048);
+	static struct k_thread waiter_thread;
+	struct fault_wait_ctx ctx = {};
+
+	k_sem_init(&ctx.started, 0, 1);
+	k_sem_init(&ctx.done, 0, 1);
+	k_thread_create(&waiter_thread, waiter_stack, K_THREAD_STACK_SIZEOF(waiter_stack),
+			fault_waiter_entry, &ctx, NULL, NULL,
+			K_PRIO_PREEMPT(1), 0, K_NO_WAIT);
+	zassert_ok(k_sem_take(&ctx.started, TIMEOUT));
+	k_msleep(10);
+	zassert_ok(zvisor_vm_destroy(test_vm));
+	zassert_ok(k_sem_take(&ctx.done, TIMEOUT));
+	zassert_equal(ctx.ret, -ECANCELED);
+	zassert_ok(k_thread_join(&waiter_thread, TIMEOUT));
 }
 
 ZTEST(zvisor_vm_lifecycle, test_stop_reports_eio_when_fault_latched)
