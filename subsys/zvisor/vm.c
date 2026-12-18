@@ -116,7 +116,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
 	}
 	key = k_spin_lock(&vm->data->lock);
 	status->id = vm->config->id;
-	status->vcpu_count = vm->config->vcpu_count;
+	status->vcpu_count = (uint32_t)vm->config->vcpu_count;
 	status->state = vm->data->state;
 	status->fault_pending = vm->data->fault_pending;
 	k_spin_unlock(&vm->data->lock, key);

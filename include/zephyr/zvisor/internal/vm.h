@@ -191,6 +191,16 @@ static inline size_t zvisor_vm_index_get(const struct zvisor_vm *vm)
 void zvisor_vm_wake(const struct zvisor_vm *vm);
 
 /**
+ * @brief Check whether a VM handle has been initialized by ZVisor.
+ *
+ * @param vm VM handle to query.
+ *
+ * @retval true ZVisor has initialized @p vm.
+ * @retval false System initialization has not completed, failed, or @p vm is NULL.
+ */
+bool zvisor_vm_is_initialized(const struct zvisor_vm *vm);
+
+/**
  * @brief Read a VM's lifecycle state.
  *
  * The VM must be initialized; use zvisor_vm_is_initialized() before calling this

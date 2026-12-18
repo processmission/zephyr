@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <zephyr/kernel.h>
+#include <zephyr/sys/clock.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,7 +69,7 @@ struct zvisor_vm_status {
 	/** Numeric VM identifier from devicetree ``reg``. */
 	uint32_t id;
 	/** Number of configured vCPUs owned by the VM. */
-	size_t vcpu_count;
+	uint32_t vcpu_count;
 	/** Current lifecycle state. */
 	enum zvisor_vm_state state;
 	/** True when a fault has been latched and awaits recovery. */
@@ -153,24 +153,6 @@ const struct zvisor_vm *zvisor_vm_get_by_id(uint32_t id);
  * @retval -EINPROGRESS ZVisor system initialization has not completed yet.
  */
 int zvisor_vm_foreach(zvisor_vm_foreach_cb_t cb, void *user_data);
-
-/**
- * @brief Check whether a VM handle has been initialized by ZVisor.
- *
- * Returns true once ZVisor system initialization has completed successfully
- * and @p vm is a valid static VM handle in any public lifecycle state
- * (@ref ZVISOR_VM_DEFINED, @ref ZVISOR_VM_READY, @ref ZVISOR_VM_RUNNING,
- * @ref ZVISOR_VM_STOPPED, or @ref ZVISOR_VM_FAULTED).
- *
- * This function is thread-safe, ISR-safe, and non-blocking.
- *
- * @param vm VM handle to query.
- *
- * @retval true ZVisor has initialized @p vm.
- * @retval false System initialization has not completed, initialization failed
- *         and rolled back, or @p vm is NULL or unregistered.
- */
-bool zvisor_vm_is_initialized(const struct zvisor_vm *vm);
 
 /**
  * @brief Read a VM's identity and lifecycle status atomically.
