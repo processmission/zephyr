@@ -384,13 +384,6 @@ static ALWAYS_INLINE bool z_sched_wake(_wait_q_t *wait_q, int swap_retval, void 
 	return ret;
 }
 
-#ifdef CONFIG_SCHED_CPU_MASK
-int z_thread_cpu_mask_get(const struct k_thread *thread, uint32_t *mask);
-#endif
-bool z_thread_is_idle(const struct k_thread *thread);
-bool z_thread_is_suspended(const struct k_thread *thread);
-bool z_thread_is_sleeping(const struct k_thread *thread);
-
 #ifdef __cplusplus
 }
 #endif
