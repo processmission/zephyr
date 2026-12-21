@@ -7,8 +7,9 @@
 #include <inttypes.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/zvisor/internal/vaddr.h>
 
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_vcpu, CONFIG_ZVISOR_VCPU_LOG_LEVEL);
 

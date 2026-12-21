@@ -19,7 +19,6 @@
 
 #include "guest_layout.h"
 #include "shell.h"
-#include "zvisor_priv.h"
 
 #define OUTPUT_SIZE 2048U
 #define GUEST_BOOT_TIMEOUT_US 5000000U

@@ -7,10 +7,10 @@
 #include <inttypes.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/zvisor/internal/vaddr.h>
+#include <zephyr/zvisor/internal/vdev.h>
 
-#include "cpu.h"
-#include "zvisor_priv.h"
-#include "vcpu_thread.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_vm, CONFIG_ZVISOR_VM_LOG_LEVEL);
 
@@ -706,7 +706,7 @@ static int vm_fault_finish_timeout(const struct zvisor_vm *vm,
 	return 0;
 }
 
-int zvisor_vm_fault_finish(const struct zvisor_vm *vm)
+static int zvisor_vm_fault_finish(const struct zvisor_vm *vm)
 {
 	return vm_fault_finish_timeout(
 		vm, sys_timepoint_calc(K_MSEC(CONFIG_ZVISOR_VCPU_STOP_TIMEOUT_MS)));

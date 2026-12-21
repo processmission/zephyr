@@ -14,7 +14,7 @@
 #include <zephyr/zvisor/internal/vm.h>
 
 #include "guest_layout.h"
-#include "vcpu_thread.h"
+#include "zvisor_internal.h"
 #include "zvisor/arm64.h"
 
 #define MGMT_CPU         0U
