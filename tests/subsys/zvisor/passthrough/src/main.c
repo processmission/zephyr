@@ -15,10 +15,9 @@
 #include <zephyr/zvisor/internal/vm.h>
 
 #include "guest_layout.h"
-#include "vcpu_thread.h"
 #include "zvisor/arm64.h"
 #include "zvisor/virq.h"
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 #define PL031_INTID      34U
 #define TEST_ROUTE_INTID 35U

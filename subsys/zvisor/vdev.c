@@ -8,8 +8,10 @@
 #include <string.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/zvisor/internal/vaddr.h>
+#include <zephyr/zvisor/internal/vdev.h>
 
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_vdev, CONFIG_ZVISOR_VDEV_LOG_LEVEL);
 

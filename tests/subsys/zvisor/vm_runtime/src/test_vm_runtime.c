@@ -12,7 +12,6 @@
 #include <zephyr/ztest.h>
 
 #include "test_vm_runtime.h"
-#include "zvisor_priv.h"
 
 BUILD_ASSERT(GUEST_MAILBOX_OFFSET + GUEST_CMD < DT_REG_SIZE(DT_NODELABEL(host_vm0_ram)),
 	     "the Guest mailbox must lie in host_vm0_ram");

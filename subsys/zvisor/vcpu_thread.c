@@ -12,14 +12,20 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/barrier.h>
 #include <zephyr/sys/util.h>
-#include <zephyr/zvisor_generated.h>
 
-#include "zvisor_priv.h"
-#include "vcpu_thread.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_vcpu_thread, CONFIG_ZVISOR_VCPU_THREAD_LOG_LEVEL);
 
 BUILD_ASSERT(CONFIG_ZVISOR_VCPU_THREAD_PRIORITY >= 0, "vCPU thread priority must be non-negative");
+
+enum zvisor_vcpu_thread_event {
+	ZVISOR_VCPU_THREAD_EVENT_RUN = BIT(0),
+	ZVISOR_VCPU_THREAD_EVENT_WAKE = BIT(1),
+	ZVISOR_VCPU_THREAD_EVENT_STOP = BIT(2),
+	ZVISOR_VCPU_THREAD_EVENT_STOP_ACK = BIT(3),
+	ZVISOR_VCPU_THREAD_EVENT_DESTROY = BIT(4),
+};
 
 static struct zvisor_vcpu_thread threads[ZVISOR_STORAGE_VCPU_COUNT];
 static K_KERNEL_STACK_ARRAY_DEFINE(thread_stacks, ZVISOR_STORAGE_VCPU_COUNT,
@@ -131,6 +137,12 @@ static void guest_wait(struct zvisor_vcpu_thread *thread, k_timeout_t timeout)
 					ZVISOR_VCPU_THREAD_EVENT_STOP, false, timeout);
 	}
 	(void)atomic_clear(&data->waiting);
+}
+
+static bool zvisor_vcpu_thread_stop_requested(const struct zvisor_vcpu_thread *thread)
+{
+	return thread->owner != NULL &&
+	       zvisor_arch_vcpu_stop_requested(thread->owner);
 }
 
 static int run_guest(struct zvisor_vcpu_thread *thread)
@@ -325,7 +337,7 @@ static void thread_free(struct zvisor_vcpu_thread *thread)
 	k_spin_unlock(&thread_lock, key);
 }
 
-int zvisor_vcpu_thread_create(const struct zvisor_vm *vm,
+static int zvisor_vcpu_thread_create(const struct zvisor_vm *vm,
 			      const struct zvisor_vcpu_config *config,
 			      struct zvisor_vcpu_thread **thread)
 {
@@ -403,7 +415,7 @@ abort:
 	return ret;
 }
 
-void zvisor_vcpu_thread_prepare(struct zvisor_vcpu_thread *thread)
+static void zvisor_vcpu_thread_prepare(struct zvisor_vcpu_thread *thread)
 {
 	const struct zvisor_vcpu *vcpu;
 	struct zvisor_vcpu_data *vcpu_data;
@@ -459,7 +471,7 @@ void zvisor_vcpu_thread_prepare(struct zvisor_vcpu_thread *thread)
 	}
 }
 
-int zvisor_vcpu_thread_start(struct zvisor_vcpu_thread *thread)
+static int zvisor_vcpu_thread_start(struct zvisor_vcpu_thread *thread)
 {
 	const struct zvisor_vcpu *vcpu;
 	enum zvisor_vcpu_thread_state state;
@@ -503,7 +515,7 @@ static bool thread_is_active_caller(const struct zvisor_vcpu_thread *thread)
 	       zvisor_vcpu_thread_state_get(thread) != ZVISOR_VCPU_THREAD_PARKED;
 }
 
-int zvisor_vcpu_thread_stop(struct zvisor_vcpu_thread *thread, k_timeout_t timeout)
+static int zvisor_vcpu_thread_stop(struct zvisor_vcpu_thread *thread, k_timeout_t timeout)
 {
 	const struct zvisor_vcpu *vcpu;
 	k_timepoint_t deadline = sys_timepoint_calc(timeout);
@@ -577,7 +589,7 @@ int zvisor_vcpu_thread_stop(struct zvisor_vcpu_thread *thread, k_timeout_t timeo
 	return status;
 }
 
-int zvisor_vcpu_thread_destroy(struct zvisor_vcpu_thread *thread)
+static int zvisor_vcpu_thread_destroy(struct zvisor_vcpu_thread *thread)
 {
 	const struct zvisor_vcpu *vcpu;
 	int ret;

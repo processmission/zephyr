@@ -7,12 +7,13 @@
 #include <inttypes.h>
 
 #include <zephyr/logging/log.h>
+#include <zephyr/zvisor/internal/vaddr.h>
 
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_payload, CONFIG_ZVISOR_PAYLOAD_LOG_LEVEL);
 
-int zvisor_payload_size(const struct zvisor_payload *payload, size_t *size)
+static int zvisor_payload_size(const struct zvisor_payload *payload, size_t *size)
 {
 	uintptr_t start;
 	uintptr_t end;

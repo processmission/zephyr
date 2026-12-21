@@ -14,10 +14,10 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/iterable_sections.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/zvisor/internal/vdev.h>
 #include <zephyr/zvisor/zvisor.h>
 
-#include "cpu.h"
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor, CONFIG_ZVISOR_LOG_LEVEL);
 

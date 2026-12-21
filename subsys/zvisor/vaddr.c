@@ -5,7 +5,7 @@
 
 #include <errno.h>
 
-#include "zvisor_priv.h"
+#include <zephyr/zvisor/internal/vaddr.h>
 
 int zvisor_vaddr_region_hpa_get(const struct zvisor_vaddr_region *region, uint64_t *hpa)
 {

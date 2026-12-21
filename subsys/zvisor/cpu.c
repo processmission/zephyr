@@ -12,9 +12,9 @@
 #include <zephyr/sys/iterable_sections.h>
 #include <zephyr/sys/math_extras.h>
 #include <zephyr/zvisor/zvisor.h>
+#include <zephyr/zvisor_generated.h>
 
-#include "cpu.h"
-#include "zvisor_priv.h"
+#include "zvisor_internal.h"
 
 LOG_MODULE_REGISTER(zvisor_cpu, CONFIG_ZVISOR_LOG_LEVEL);
 

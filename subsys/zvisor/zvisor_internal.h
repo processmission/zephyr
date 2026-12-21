@@ -8,14 +8,18 @@
  * @brief Internal ZVisor core subsystem interfaces.
  */
 
-#ifndef ZEPHYR_SUBSYS_ZVISOR_ZVISOR_PRIV_H_
-#define ZEPHYR_SUBSYS_ZVISOR_ZVISOR_PRIV_H_
+#ifndef ZEPHYR_SUBSYS_ZVISOR_ZVISOR_INTERNAL_H_
+#define ZEPHYR_SUBSYS_ZVISOR_ZVISOR_INTERNAL_H_
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/util.h>
 #include <zephyr/zvisor/internal/arch.h>
-#include <zephyr/zvisor/internal/vaddr.h>
 #include <zephyr/zvisor/internal/vcpu.h>
-#include <zephyr/zvisor/internal/vdev.h>
 #include <zephyr/zvisor/internal/vm.h>
 
 #ifdef __cplusplus
@@ -23,6 +27,25 @@ extern "C" {
 #endif
 
 /** @cond INTERNAL_HIDDEN */
+
+/**
+ * @name Host CPU Partitioning
+ * @{
+ */
+
+/** Compute the Host CPU mask, validate CPU assignments, and migrate Host threads. */
+int zvisor_cpu_init(uint32_t *hosts);
+
+/** Start CPU 0 handoff when no Host CPUs remain, or release vCPU threads directly. */
+void zvisor_cpu_release(uint32_t hosts);
+
+/** Abort pending CPU 0 handoff and unplug the system workqueue on startup failure. */
+void zvisor_cpu_abort(uint32_t hosts);
+
+/** Return whether Host CPU handoff was aborted before release. */
+bool zvisor_cpu_handoff_aborted(void);
+
+/** @} */
 
 /**
  * @name VM Registration and State Management
@@ -58,7 +81,6 @@ void zvisor_vcpu_threads_boot_complete(void);
  * @retval -ENODEV A declared virtual device has no registered backend.
  * @retval -ERANGE Payload bounds overflow or a CPU identity is out of range.
  * @retval -EACCES The boot entry is outside executable private RAM.
- * @retval -ENOENT A configured vCPU physical CPU is unavailable.
  */
 int zvisor_vm_prepare(const struct zvisor_vm *vm);
 
@@ -153,20 +175,6 @@ void zvisor_vm_fault_try_finish(const struct zvisor_vm *vm, k_timepoint_t deadli
 bool zvisor_vm_fault_request(const struct zvisor_vm *vm);
 
 /**
- * @brief Quiesce a fault-latched VM and enter @ref ZVISOR_VM_FAULTED.
- *
- * Uses @kconfig{CONFIG_ZVISOR_VCPU_STOP_TIMEOUT_MS} as the quiescence timeout.
- * Caller must hold the VM's control mutex.
- *
- * @param vm Target VM.
- *
- * @retval 0 Quiescence completed or no pending fault remained.
- * @retval -ETIMEDOUT Active operations, vCPU threads, or backend hooks did not quiesce.
- * @retval <0 Negative errno returned by vCPU thread or architecture stop.
- */
-int zvisor_vm_fault_finish(const struct zvisor_vm *vm);
-
-/**
  * @brief Request an asynchronous Guest-initiated VM power transition.
  *
  * Closes operation admission and requests every vCPU thread to stop. The
@@ -212,18 +220,6 @@ bool zvisor_vm_power_finish(const struct zvisor_vm *vm);
  */
 typedef int (*zvisor_payload_copy_t)(uint64_t destination_hpa,
 				     const void *source, size_t size);
-
-/**
- * @brief Compute the byte size of an embedded Guest payload.
- *
- * @param payload Payload bounds descriptor.
- * @param[out] size Destination for the computed byte length.
- *
- * @retval 0 @p size was populated.
- * @retval -EINVAL @p payload, @p size, or either payload bound is NULL.
- * @retval -ERANGE Payload bounds are empty, inverted, or exceed SIZE_MAX.
- */
-int zvisor_payload_size(const struct zvisor_payload *payload, size_t *size);
 
 /**
  * @brief Validate a VM's embedded payload placement and boot entry point.
@@ -357,6 +353,109 @@ void zvisor_vcpu_thread_exit(const struct zvisor_vcpu *vcpu);
 /** @} */
 
 /**
+ * @name vCPU Thread Wrapper
+ * @{
+ */
+
+/** Lifecycle state of the thread wrapper. */
+enum zvisor_vcpu_thread_state {
+	/** The wrapper exists; the kernel thread has not been started. */
+	ZVISOR_VCPU_THREAD_CREATED,
+	/** The wrapper is ready for its next start. */
+	ZVISOR_VCPU_THREAD_PREPARED,
+	/** The thread executes the Guest run loop. */
+	ZVISOR_VCPU_THREAD_RUNNING,
+	/** The thread acknowledged a stop and waits for the next run. */
+	ZVISOR_VCPU_THREAD_PARKED,
+	/** The thread left its park loop and must be joined. */
+	ZVISOR_VCPU_THREAD_DESTROYED,
+};
+
+/** Private execution object of one vCPU; owns the Zephyr thread. */
+struct zvisor_vcpu_thread {
+	/** Underlying Zephyr kernel thread object. */
+	struct k_thread kernel;
+	/** Dedicated stack buffer backing @ref kernel. */
+	k_thread_stack_t *stack;
+	/** Owning vCPU descriptor bound to this wrapper. */
+	const struct zvisor_vcpu *owner;
+	/** Drives lifecycle transitions and blocked Guest waits. */
+	struct k_event events;
+	/** Current lifecycle state from @ref zvisor_vcpu_thread_state. */
+	atomic_t state;
+	/** True after k_thread_start() was called and before it exits. */
+	bool kernel_started;
+	/** True while a thread slot is reserved during creation. */
+	bool reserved;
+	/** Generation counter incremented on each start cycle. */
+	atomic_t run_seq;
+	/** Generation counter incremented on each stop request. */
+	atomic_t stop_req_seq;
+	/** Highest stop generation acknowledged when parking. */
+	atomic_t stop_ack_seq;
+	/** Zephyr thread priority assigned to @ref kernel. */
+	int priority;
+};
+
+/**
+ * @brief Return the live thread wrapper of a vCPU.
+ *
+ * @param vcpu vCPU to query.
+ *
+ * @return Live thread wrapper, or NULL when none exists.
+ */
+struct zvisor_vcpu_thread *zvisor_vcpu_thread_get(const struct zvisor_vcpu *vcpu);
+
+/**
+ * @brief Return the current lifecycle state of a thread wrapper.
+ *
+ * @param thread Thread wrapper to query.
+ *
+ * @return Current state from @ref zvisor_vcpu_thread_state.
+ */
+enum zvisor_vcpu_thread_state zvisor_vcpu_thread_state_get(const struct zvisor_vcpu_thread *thread);
+
+/**
+ * @brief Return whether the vCPU thread is waiting for a Guest wake event.
+ *
+ * @param thread Thread wrapper to query.
+ *
+ * @retval true The thread is currently blocked in its Guest wait state.
+ * @retval false The thread is not waiting or @p thread is NULL.
+ */
+static inline bool zvisor_vcpu_thread_is_waiting(const struct zvisor_vcpu_thread *thread)
+{
+	return thread != NULL && thread->owner != NULL &&
+	       atomic_get(&thread->owner->data->waiting) != 0;
+}
+
+/**
+ * @brief Return whether a wake event is pending observation by the thread.
+ *
+ * @param thread Thread wrapper to query.
+ *
+ * @retval true The vCPU has an unconsumed kick.
+ * @retval false No wake event is pending or @p thread is NULL.
+ */
+static inline bool zvisor_vcpu_thread_ipi_pending(const struct zvisor_vcpu_thread *thread)
+{
+	return thread != NULL && thread->owner != NULL &&
+	       atomic_get(&thread->owner->data->pending_kick) != 0;
+}
+
+/**
+ * @brief Wake the Zephyr thread from any hold wait.
+ *
+ * Posts the thread wake event and sends a directed reschedule IPI when the
+ * owning vCPU runs on another CPU. Safe from thread or ISR context.
+ *
+ * @param thread Target thread wrapper; ignored when NULL.
+ */
+void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread);
+
+/** @} */
+
+/**
  * @name vCPU Thread Set Control
  * @{
  */
@@ -369,7 +468,7 @@ void zvisor_vcpu_thread_exit(const struct zvisor_vcpu *vcpu);
  * @param vm Target VM.
  *
  * @retval 0 All vCPU threads were created.
- * @retval <0 Negative errno returned by zvisor_vcpu_thread_create().
+ * @retval <0 Negative errno on thread creation failure.
  */
 int zvisor_vcpu_threads_create(const struct zvisor_vm *vm);
 
@@ -382,7 +481,7 @@ int zvisor_vcpu_threads_create(const struct zvisor_vm *vm);
  * @param vm Target VM.
  *
  * @retval 0 Every vCPU of @p vm has a live thread wrapper.
- * @retval <0 Negative errno returned by zvisor_vcpu_thread_create().
+ * @retval <0 Negative errno on thread creation failure.
  */
 int zvisor_vcpu_threads_ensure(const struct zvisor_vm *vm);
 
@@ -396,6 +495,7 @@ int zvisor_vcpu_threads_ensure(const struct zvisor_vm *vm);
  *
  * @retval 0 All vCPU threads started and the VM is @ref ZVISOR_VM_RUNNING.
  * @retval -EINVAL A vCPU has an unavailable CPU or missing thread wrapper.
+ * @retval -EIO The VM is faulted.
  * @retval -EALREADY The VM is not in READY, STOPPED, or RUNNING state.
  * @retval -EBUSY A vCPU is still active or stopping.
  * @retval <0 Negative errno from architecture reset or thread start.
@@ -419,7 +519,7 @@ void zvisor_vcpu_threads_stop_request(const struct zvisor_vm *vm);
  *
  * @retval 0 Every other vCPU thread parked before the deadline.
  * @retval -ETIMEDOUT At least one vCPU thread did not park in time.
- * @retval <0 Negative errno returned by zvisor_vcpu_thread_stop().
+ * @retval <0 Negative errno on thread stop failure.
  */
 int zvisor_vcpu_threads_stop(const struct zvisor_vm *vm, k_timeout_t timeout);
 
@@ -432,7 +532,7 @@ int zvisor_vcpu_threads_stop(const struct zvisor_vm *vm, k_timeout_t timeout);
  * @param vm Target VM.
  *
  * @retval 0 All vCPU threads were destroyed.
- * @retval <0 First negative errno returned by zvisor_vcpu_thread_destroy().
+ * @retval <0 First negative errno on thread destruction failure.
  */
 int zvisor_vcpu_threads_destroy(const struct zvisor_vm *vm);
 
@@ -478,4 +578,4 @@ void zvisor_vdev_destroy_all(const struct zvisor_vm *vm);
 }
 #endif
 
-#endif /* ZEPHYR_SUBSYS_ZVISOR_ZVISOR_PRIV_H_ */
+#endif /* ZEPHYR_SUBSYS_ZVISOR_ZVISOR_INTERNAL_H_ */
