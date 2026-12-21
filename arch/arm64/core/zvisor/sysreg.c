@@ -122,7 +122,7 @@ int arm64_gic_sysreg_handle(struct arm64_vcpu_context *ctx,
 	 * asynchronous exit.  Decoding it again would skip the Guest instruction
 	 * at the new PC and can livelock a guest under an interrupt storm.
 	 */
-	if (ctx == NULL || ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
+	if (ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
 	    GET_ESR_EC(ctx->exit.esr) != ARM64_ESR_EC_SYS64) {
 		return 0;
 	}
@@ -186,9 +186,6 @@ int zvisor_arm64_sysreg_handle(struct arm64_vcpu_context *ctx,
 
 	if (wake_cpus != NULL) {
 		*wake_cpus = 0ULL;
-	}
-	if (ctx == NULL) {
-		return -EINVAL;
 	}
 	if (ctx->exit.type != ARM64_VCPU_EXIT_SYNC ||
 	    GET_ESR_EC(ctx->exit.esr) != ARM64_ESR_EC_SYS64) {

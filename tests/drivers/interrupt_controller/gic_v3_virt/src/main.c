@@ -942,7 +942,6 @@ ZTEST(gic_virt, test_spi_set_pending_before_trigger_config)
 	zassert_equal(rd_dist(0x204U), 0U);
 
 	/* Only virtual SPIs of the VM can be latched. */
-	zassert_equal(gicv3_virt_irq_set_pending(NULL, 32U), -EINVAL);
 	zassert_equal(gicv3_virt_irq_set_pending(&gic, 31U), -EINVAL);
 	zassert_ok(gicv3_virt_configure(&gic, &config, 0U));
 	zassert_equal(gicv3_virt_irq_set_pending(&gic, 40U), -EINVAL);
@@ -1333,7 +1332,6 @@ ZTEST(gic_virt, test_lr_overflow_maintenance_and_cpu_has_pending)
 
 	reinit_gic(UINT64_MAX);
 	sys_wr(ICC_SYS(IGRPEN1), 1U);
-	zassert_false(gicv3_virt_cpu_has_pending(NULL, 0U));
 	zassert_false(gicv3_virt_cpu_has_pending(&gic, 2U));
 	wr_dist(0x0U, 0U);
 	gicv3_virt_set_ppi_pending(&gic, 0U, 1U);

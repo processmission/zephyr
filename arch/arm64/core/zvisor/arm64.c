@@ -184,9 +184,7 @@ static size_t arm64_vcpu_base(const struct zvisor_vm *vm)
 		if (other == vm) {
 			break;
 		}
-		if (other->config != NULL) {
-			base += other->config->vcpu_count;
-		}
+		base += other->config->vcpu_count;
 	}
 	return base;
 }
@@ -633,7 +631,7 @@ int zvisor_arch_vm_map(const struct zvisor_vm *vm, const struct zvisor_vaddr_reg
 	struct arm64_stage2 *stage2;
 	int ret;
 
-	if (vm == NULL || regions == NULL || count == 0U) {
+	if (regions == NULL || count == 0U) {
 		return -EINVAL;
 	}
 	stage2 = &zvisor_arm64_vm_arch(vm)->stage2;
@@ -858,7 +856,7 @@ static int arm64_ram_fill(uint64_t destination_hpa, const void *source,
 int zvisor_arch_payload_copy(uint64_t destination_hpa, const void *source,
 			size_t size)
 {
-	if (source == NULL || size == 0U) {
+	if (source == NULL) {
 		return -EINVAL;
 	}
 	return arm64_ram_fill(destination_hpa, source, size);
@@ -866,19 +864,12 @@ int zvisor_arch_payload_copy(uint64_t destination_hpa, const void *source,
 
 int zvisor_arch_ram_clear(uint64_t destination_hpa, size_t size)
 {
-	if (size == 0U) {
-		return -EINVAL;
-	}
 	return arm64_ram_fill(destination_hpa, NULL, size);
 }
 
 void zvisor_arch_vm_dev_irq_notify(const struct zvisor_vm *vm)
 {
 	k_spinlock_key_t key;
-
-	if (vm == NULL || vm->data == NULL) {
-		return;
-	}
 
 	/* VM creation binds and initializes the architecture state before READY. */
 	key = k_spin_lock(&vm->data->lock);
@@ -1041,16 +1032,14 @@ void zvisor_arch_vcpu_init(const struct zvisor_vcpu *vcpu)
 int zvisor_arch_vcpu_reset(const struct zvisor_vcpu *vcpu,
 			   const struct zvisor_vcpu_boot *boot)
 {
-	struct zvisor_vm_arch *vm_arch;
+	struct zvisor_vm_arch *vm_arch = zvisor_arm64_vm_arch(vcpu->vm);
 	struct zvisor_vcpu_arch *arch;
 	uint32_t index;
 	int ret;
 
-	if (vcpu == NULL || boot == NULL ||
-	    !zvisor_arm64_vm_arch(vcpu->vm)->stage2.finished) {
+	if (!vm_arch->stage2.finished) {
 		return -EINVAL;
 	}
-	vm_arch = zvisor_arm64_vm_arch(vcpu->vm);
 	arch = zvisor_arm64_vcpu_arch(vcpu);
 	index = zvisor_vcpu_index_get(vcpu);
 	arm64_wake_timer_reset(vcpu);
@@ -1243,12 +1232,8 @@ int zvisor_arch_vm_stop(const struct zvisor_vm *vm)
 
 void zvisor_arch_vm_stop_notify(const struct zvisor_vm *vm)
 {
-	struct zvisor_vm_arch *arch;
+	struct zvisor_vm_arch *arch = zvisor_vm_arch_data_get(vm);
 
-	if (vm == NULL || vm->data == NULL) {
-		return;
-	}
-	arch = zvisor_vm_arch_data_get(vm);
 	if (arch == NULL) {
 		return;
 	}
@@ -1577,8 +1562,8 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 			 enum zvisor_exit_reason *reason)
 {
 	enum zvisor_arm64_mmio_result mmio_result = ZVISOR_ARM64_MMIO_SKIPPED;
-	const struct zvisor_vm *vm;
-	struct zvisor_vm_arch *vm_arch;
+	const struct zvisor_vm *vm = vcpu->vm;
+	struct zvisor_vm_arch *vm_arch = zvisor_arm64_vm_arch(vm);
 	struct zvisor_vcpu_arch *arch;
 	struct arm64_vcpu_context *ctx;
 	unsigned int lock_key;
@@ -1586,12 +1571,9 @@ int zvisor_arch_vcpu_run(const struct zvisor_vcpu *vcpu,
 	uint32_t ipi_retries = 0U;
 	int ret;
 
-	if (vcpu == NULL || reason == NULL ||
-	    !zvisor_arm64_vm_arch(vcpu->vm)->stage2.finished) {
+	if (!vm_arch->stage2.finished) {
 		return -EINVAL;
 	}
-	vm = vcpu->vm;
-	vm_arch = zvisor_arm64_vm_arch(vm);
 	arch = zvisor_arm64_vcpu_arch(vcpu);
 	ctx = &arch->ctx;
 	index = zvisor_vcpu_index_get(vcpu);

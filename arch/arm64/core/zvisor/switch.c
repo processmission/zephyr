@@ -262,7 +262,7 @@ int arm64_vcpu_init(struct arm64_vcpu_context *ctx,
 		    uint32_t lcpu, uint64_t vmpidr,
 		    uint64_t entry_gpa)
 {
-	if (ctx == NULL || stage2 == NULL || !stage2->finished) {
+	if (!stage2->finished) {
 		return -EINVAL;
 	}
 
@@ -299,7 +299,7 @@ int arm64_vcpu_load(struct arm64_vcpu_session *session, struct arm64_vcpu_contex
 	uint64_t vttbr;
 	int ret;
 
-	if (session == NULL || ctx == NULL || ctx->stage2 == NULL || !ctx->stage2->finished ||
+	if (ctx->stage2 == NULL || !ctx->stage2->finished ||
 	    !guest_pstate_valid(ctx->pstate)) {
 		return -EINVAL;
 	}

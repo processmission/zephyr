@@ -304,10 +304,6 @@ static bool stage2_region_valid(
 
 void arm64_stage2_clear(struct arm64_stage2 *stage2)
 {
-	if (stage2 == NULL) {
-		return;
-	}
-
 	if (stage2->finished && GET_EL(read_currentel()) == MODE_EL2) {
 		(void)stage2_invalidate_all(stage2);
 	}
@@ -369,8 +365,7 @@ int arm64_stage2_begin(
 {
 	uint8_t vmid_bits;
 
-	if (stage2 == NULL || vmid == 0U || stage2->tables == NULL ||
-	    stage2->table_cap == 0U) {
+	if (vmid == 0U || stage2->tables == NULL || stage2->table_cap == 0U) {
 		return -EINVAL;
 	}
 
@@ -420,8 +415,7 @@ int arm64_stage2_map(struct arm64_stage2 *stage2,
 {
 	int ret;
 
-	if (stage2 == NULL || stage2->vmid == 0U ||
-	    stage2->table_used == 0U || stage2->finished) {
+	if (stage2->vmid == 0U || stage2->table_used == 0U || stage2->finished) {
 		return -EINVAL;
 	}
 
@@ -445,8 +439,7 @@ int arm64_stage2_finish(struct arm64_stage2 *stage2)
 {
 	int ret;
 
-	if (stage2 == NULL || stage2->vmid == 0U || stage2->table_used == 0U ||
-	    stage2->finished) {
+	if (stage2->vmid == 0U || stage2->table_used == 0U || stage2->finished) {
 		return -EINVAL;
 	}
 
@@ -482,8 +475,7 @@ int arm64_stage2_context_get(
 	const struct arm64_stage2 *stage2,
 	uint64_t *vtcr, uint64_t *vttbr)
 {
-	if (stage2 == NULL || vtcr == NULL || vttbr == NULL ||
-	    !stage2->finished) {
+	if (!stage2->finished) {
 		return -EINVAL;
 	}
 

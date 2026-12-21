@@ -131,16 +131,11 @@ enum zvisor_arm64_mmio_result zvisor_arm64_mmio_handle(const struct zvisor_vcpu 
 static int gic_create(const struct zvisor_vm *vm, const struct zvisor_vdev *vdev,
 		      void **instance)
 {
-	const struct zvisor_vaddr_config *vaddr;
+	const struct zvisor_vaddr_config *vaddr = vm->config->vaddr->config;
 	bool has_gicd = false;
 	bool has_gicr = false;
 	size_t window_count = 0U;
 
-	if (vm == NULL || vm->config == NULL || vdev == NULL || instance == NULL ||
-	    vm->config->vaddr == NULL || vm->config->vaddr->config == NULL) {
-		return -EINVAL;
-	}
-	vaddr = vm->config->vaddr->config;
 	for (size_t i = 0U; i < vaddr->region_count; i++) {
 		const struct zvisor_vaddr_region *region = &vaddr->regions[i];
 
@@ -227,26 +222,19 @@ static int gic_mmio_read(void *instance, const struct zvisor_vcpu *vcpu,
 			 uint64_t *value)
 {
 	struct zvisor_vm_arch *arch = instance;
-	const struct zvisor_vm *vm;
 	uint32_t cpu;
-	bool handled = false;
+	bool handled;
 	int ret;
 
-	if (arch == NULL || vcpu == NULL || offset > UINT32_MAX) {
+	if (offset > UINT32_MAX) {
 		return -EACCES;
-	}
-	vm = vcpu->vm;
-	if (!zvisor_vm_operation_begin(vm)) {
-		return -ECANCELED;
 	}
 	ret = gic_sync(arch, vcpu, &cpu);
 	if (ret != 0) {
-		zvisor_vm_operation_end(vm);
 		return ret;
 	}
 	handled = gic_read(arch, reg_index, (uint32_t)offset, width, value);
 	gic_sync_release(arch, cpu);
-	zvisor_vm_operation_end(vm);
 	return handled ? 0 : -ENOTSUP;
 }
 
@@ -255,27 +243,20 @@ static int gic_mmio_write(void *instance, const struct zvisor_vcpu *vcpu,
 			  uint64_t value)
 {
 	struct zvisor_vm_arch *arch = instance;
-	const struct zvisor_vm *vm;
 	uint32_t cpu;
-	bool handled = false;
+	bool handled;
 	int ret;
 
-	if (arch == NULL || vcpu == NULL || offset > UINT32_MAX) {
+	if (offset > UINT32_MAX) {
 		return -EACCES;
-	}
-	vm = vcpu->vm;
-	if (!zvisor_vm_operation_begin(vm)) {
-		return -ECANCELED;
 	}
 	if (reg_index == 0U &&
 	    gicv3_virt_gicd_mmio_try_write(&arch->vgic.state, (uint32_t)offset, width, value)) {
-		zvisor_vm_operation_end(vm);
-		zvisor_vm_wake(vm);
+		zvisor_vm_wake(vcpu->vm);
 		return 0;
 	}
 	ret = gic_sync(arch, vcpu, &cpu);
 	if (ret != 0) {
-		zvisor_vm_operation_end(vm);
 		return ret;
 	}
 	if (reg_index == 0U) {
@@ -288,8 +269,7 @@ static int gic_mmio_write(void *instance, const struct zvisor_vcpu *vcpu,
 		handled = false;
 	}
 	gic_sync_release(arch, cpu);
-	zvisor_vm_operation_end(vm);
-	zvisor_vm_wake(vm);
+	zvisor_vm_wake(vcpu->vm);
 	return handled ? 0 : -ENOTSUP;
 }
 

@@ -120,8 +120,7 @@ bool gicv3_virt_gicd_mmio_read(struct gicv3_virt_state *gic,
 	size_t index;
 	bool handled = true;
 
-	if ((gic == NULL) || (value == NULL) ||
-	    !gicv3_mmio_access_size_valid(size)) {
+	if (!gicv3_mmio_access_size_valid(size)) {
 		return false;
 	}
 
@@ -293,7 +292,7 @@ static bool gicd_mmio_write(struct gicv3_virt_state *gic, uint32_t offset, size_
 	size_t index;
 	bool handled = true;
 
-	if ((gic == NULL) || !gicv3_mmio_access_size_valid(size)) {
+	if (!gicv3_mmio_access_size_valid(size)) {
 		return false;
 	}
 
@@ -837,20 +836,17 @@ bool gicv3_virt_gicr_mmio_read(struct gicv3_virt_state *gic,
 			       uint32_t offset, size_t size,
 			       uint64_t *value)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	struct gicv3_cpu_state *cpu;
 	uint32_t index = offset / GICV3_VIRT_GICR_FRAME_SIZE;
 	k_spinlock_key_t key;
 	uint64_t typer;
 	bool handled = true;
 
-	if ((gic == NULL) || (value == NULL) ||
-	    !gicv3_mmio_access_size_valid(size) ||
-	    ((size_t)index >= gicv3_data(gic)->cpu_count)) {
+	if (!gicv3_mmio_access_size_valid(size) || ((size_t)index >= state->cpu_count)) {
 		return false;
 	}
 
-	state = gicv3_data(gic);
 	cpu = gicv3_cpu_data(state, index);
 	offset %= GICV3_VIRT_GICR_FRAME_SIZE;
 	typer = ((cpu->affinity & GENMASK64(23, 0)) |
@@ -901,19 +897,17 @@ bool gicv3_virt_gicr_mmio_write(struct gicv3_virt_state *gic,
 				uint64_t value,
 				uint32_t *cleared_ppis)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	struct gicv3_cpu_state *cpu;
 	uint32_t index = offset / GICV3_VIRT_GICR_FRAME_SIZE;
 	k_spinlock_key_t key;
 	uint32_t cleared = 0U;
 	bool handled = true;
 
-	if ((gic == NULL) || !gicv3_mmio_access_size_valid(size) ||
-	    ((size_t)index >= gicv3_data(gic)->cpu_count)) {
+	if (!gicv3_mmio_access_size_valid(size) || ((size_t)index >= state->cpu_count)) {
 		return false;
 	}
 
-	state = gicv3_data(gic);
 	cpu = gicv3_cpu_data(state, index);
 	offset %= GICV3_VIRT_GICR_FRAME_SIZE;
 	key = k_spin_lock(&state->lock);

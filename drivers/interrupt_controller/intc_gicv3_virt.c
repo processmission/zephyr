@@ -913,13 +913,12 @@ out:
 
 int gicv3_virt_start(struct gicv3_virt_state *gic)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || (gicv3_data(gic)->cpus == NULL)) {
+	if (state->cpus == NULL) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	state->lifecycle = true;
 	gicv3_spi_physical_sync_locked(state);
@@ -929,13 +928,12 @@ int gicv3_virt_start(struct gicv3_virt_state *gic)
 
 int gicv3_virt_stop(struct gicv3_virt_state *gic)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || (gicv3_data(gic)->cpus == NULL)) {
+	if (state->cpus == NULL) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	state->lifecycle = false;
 	gicv3_spi_physical_disable_all_locked(state);
@@ -945,13 +943,12 @@ int gicv3_virt_stop(struct gicv3_virt_state *gic)
 
 int gicv3_virt_destroy(struct gicv3_virt_state *gic)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || (gicv3_data(gic)->cpus == NULL)) {
+	if (state->cpus == NULL) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (gicv3_any_resident(state) || (state->sync_owner != -1)) {
 		k_spin_unlock(&state->lock, key);
@@ -978,15 +975,13 @@ int gicv3_virt_destroy(struct gicv3_virt_state *gic)
 
 int gicv3_virt_reset(struct gicv3_virt_state *gic)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret = 0;
 
-	if ((gic == NULL) || (gicv3_data(gic)->cpus == NULL) ||
-	    (gicv3_data(gic)->cpu_count == 0U)) {
+	if ((state->cpus == NULL) || (state->cpu_count == 0U)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (gicv3_any_resident(state) || (state->sync_owner != -1)) {
 		ret = -EBUSY;
@@ -1024,14 +1019,13 @@ out:
 
 int gicv3_virt_cpu_reset(struct gicv3_virt_state *gic, uint32_t cpu)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret;
 
-	if ((gic == NULL) || ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((size_t)cpu >= state->cpu_count) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (state->sync_owner != -1) {
 		ret = -EBUSY;
@@ -1044,14 +1038,13 @@ int gicv3_virt_cpu_reset(struct gicv3_virt_state *gic, uint32_t cpu)
 
 int gicv3_virt_sync_begin(struct gicv3_virt_state *gic, uint32_t cpu)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret = -EAGAIN;
 
-	if ((gic == NULL) || ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((size_t)cpu >= state->cpu_count) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if ((state->sync_owner != -1) && (state->sync_owner != (int32_t)cpu)) {
 		ret = -EBUSY;
@@ -1079,14 +1072,12 @@ void gicv3_virt_sync_end(struct gicv3_virt_state *gic, uint32_t cpu)
 void gicv3_virt_set_ppi_pending(struct gicv3_virt_state *gic,
 				uint32_t cpu, uint32_t irq)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || (irq >= GICV3_VIRT_PPI_COUNT) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((irq >= GICV3_VIRT_PPI_COUNT) || ((size_t)cpu >= state->cpu_count)) {
 		return;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (gicv3_irq_is_deliverable(state, irq)) {
 		struct gicv3_cpu_state *cpu_state = gicv3_cpu_data(state, cpu);
@@ -1173,15 +1164,13 @@ int gicv3_virt_set_ppi_level(struct gicv3_virt_state *gic, uint32_t cpu,
 			     uint32_t irq, bool asserted)
 {
 	struct gicv3_irq_bank *bank;
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret = 0;
 
-	if ((gic == NULL) || (irq >= GICV3_VIRT_PPI_COUNT) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((irq >= GICV3_VIRT_PPI_COUNT) || ((size_t)cpu >= state->cpu_count)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (!gicv3_irq_is_deliverable(state, irq)) {
 		ret = -EINVAL;
@@ -1212,14 +1201,12 @@ out:
 void gicv3_virt_clear_ppi_pending(struct gicv3_virt_state *gic,
 				  uint32_t cpu, uint32_t irq)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || (irq >= GICV3_VIRT_PPI_COUNT) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((irq >= GICV3_VIRT_PPI_COUNT) || ((size_t)cpu >= state->cpu_count)) {
 		return;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (gicv3_irq_is_deliverable(state, irq)) {
 		gicv3_clear_pending_locked(state, cpu, irq);
@@ -1275,16 +1262,15 @@ uint64_t gicv3_virt_send_sgi(struct gicv3_virt_state *gic, uint32_t source,
 int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
 			     uint32_t irq, bool asserted)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	size_t word;
 	uint32_t mask;
 	bool was_asserted;
 
-	if ((gic == NULL) || !gicv3_intid_is_spi(irq)) {
+	if (!gicv3_intid_is_spi(irq)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (!gicv3_spi_virtual(state, irq)) {
 		k_spin_unlock(&state->lock, key);
@@ -1327,13 +1313,12 @@ int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
 
 int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 
-	if ((gic == NULL) || !gicv3_intid_is_spi(irq)) {
+	if (!gicv3_intid_is_spi(irq)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (!gicv3_spi_virtual(state, irq)) {
 		k_spin_unlock(&state->lock, key);
@@ -1354,14 +1339,10 @@ int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq)
 
 bool gicv3_virt_irq_owned(struct gicv3_virt_state *gic, uint32_t intid)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	bool owned;
 
-	if (gic == NULL) {
-		return false;
-	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	owned = gicv3_spi_owned(state, intid);
 	k_spin_unlock(&state->lock, key);
@@ -1370,14 +1351,13 @@ bool gicv3_virt_irq_owned(struct gicv3_virt_state *gic, uint32_t intid)
 
 int gicv3_virt_irq_vcpu(struct gicv3_virt_state *gic, uint32_t intid)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int32_t vcpu = -1;
 
-	if ((gic == NULL) || !gicv3_intid_is_spi(intid)) {
+	if (!gicv3_intid_is_spi(intid)) {
 		return -1;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	if (gicv3_spi_accessible(state, intid)) {
 		vcpu = gicv3_affinity_to_vcpu_locked(state, state->spi_route[intid]);
@@ -1412,15 +1392,13 @@ static int phy_irq_enter_locked(struct gicv3_state *gic, uint32_t intid)
 int gicv3_virt_phy_irq_enter(struct gicv3_virt_state *gic, uint32_t intid,
 			     uint32_t vcpu)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret;
 
-	if ((gic == NULL) || !gicv3_intid_is_spi(intid) ||
-	    ((size_t)vcpu >= gicv3_data(gic)->cpu_count)) {
+	if (!gicv3_intid_is_spi(intid) || ((size_t)vcpu >= state->cpu_count)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	/*
 	 * The Guest IROUTER decides the receiver.  Reject a target that does
@@ -1440,15 +1418,14 @@ int gicv3_virt_phy_irq_enter(struct gicv3_virt_state *gic, uint32_t intid,
 int gicv3_virt_phy_irq_enter_routed(struct gicv3_virt_state *gic,
 				    uint32_t intid, uint32_t *target_vcpu)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret;
 	int32_t vcpu;
 
-	if ((gic == NULL) || (target_vcpu == NULL) || !gicv3_intid_is_spi(intid)) {
+	if (!gicv3_intid_is_spi(intid)) {
 		return -EINVAL;
 	}
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	vcpu = gicv3_affinity_to_vcpu_locked(state, state->spi_route[intid]);
 	if (vcpu < 0) {
@@ -1469,9 +1446,6 @@ int gicv3_irq_is_active_locked(const struct gicv3_state *gic,
 	uint32_t first;
 	uint32_t end;
 
-	if (active == NULL) {
-		return -EINVAL;
-	}
 	*active = false;
 	first = (irq < 32U) ? cpu : 0U;
 	end = (irq < 32U) ? (cpu + 1U) : (uint32_t)gic->cpu_count;
@@ -1535,17 +1509,14 @@ void gicv3_virt_test_set_residency(struct gicv3_virt_state *gic, uint32_t cpu,
 int gicv3_virt_irq_is_active(struct gicv3_virt_state *gic,
 			     uint32_t cpu, uint32_t intid, bool *active)
 {
-	struct gicv3_state *state;
+	struct gicv3_state *state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	int ret;
 
-	if ((gic == NULL) || (active == NULL) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count) ||
-	    (intid >= GICV3_VIRT_MAX_INTID)) {
+	if (((size_t)cpu >= state->cpu_count) || (intid >= GICV3_VIRT_MAX_INTID)) {
 		return -EINVAL;
 	}
 
-	state = gicv3_data(gic);
 	key = k_spin_lock(&state->lock);
 	ret = gicv3_irq_is_active_locked(state, cpu, intid, active);
 	k_spin_unlock(&state->lock, key);
