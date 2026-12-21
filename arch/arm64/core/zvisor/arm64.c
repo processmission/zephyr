@@ -14,6 +14,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/interrupt_controller/gic.h>
 #include <zephyr/drivers/timer/arm_arch_timer.h>
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
 #include <zephyr/irq.h>
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/internal/mm.h>
@@ -55,6 +56,119 @@ BUILD_ASSERT(ZVISOR_GENERATED_MAX_VIRQ_PER_VM <= GICV3_VIRT_VIRTUAL_SPI_MAX,
 	     "VM emulated device IRQs exceed GICV3_VIRT_VIRTUAL_SPI_MAX");
 BUILD_ASSERT(ZVISOR_GENERATED_MAX_PASSTHROUGH_PER_VM <= GICV3_VIRT_MAX_OWNED_SPIS,
 	     "VM passthrough IRQs exceed GICV3_VIRT_MAX_OWNED_SPIS");
+
+#define ARM64_GIC_IRQ_ENCODE(type_val, irq_val)                                                    \
+	(((uint32_t)(type_val) == (uint32_t)GIC_SPI)                                               \
+		 ? ((uint32_t)(irq_val) + (uint32_t)GIC_SPI_INT_BASE)                              \
+		 : ((uint32_t)(irq_val) + (uint32_t)GIC_PPI_INT_BASE))
+
+#define ARM64_GIC_IRQ_VALID(type_val, irq_val)                                                     \
+	((((uint32_t)(type_val) == (uint32_t)GIC_SPI) &&                                           \
+	  ((uint32_t)(irq_val) <= ((uint32_t)GIC_SPI_MAX_INTID - (uint32_t)GIC_SPI_INT_BASE))) ||  \
+	 (((uint32_t)(type_val) == (uint32_t)GIC_PPI) && ((uint32_t)(irq_val) < 16U)))
+
+#define ZVISOR_DT_ARCH_ASSERT_HOST_IRQ(type_val, irq_val)                                          \
+	BUILD_ASSERT(ARM64_GIC_IRQ_VALID(type_val, irq_val),                                       \
+		     "Host GIC interrupt must be SPI 0-987 or PPI 0-15");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ(type_val, irq_val, flags_val)                               \
+	BUILD_ASSERT(ARM64_GIC_IRQ_VALID(type_val, irq_val),                                       \
+		     "GIC interrupt must be SPI 0-987 or PPI 0-15");                               \
+	BUILD_ASSERT((ARM64_GIC_IRQ_ENCODE(type_val, irq_val) >= GIC_SPI_INT_BASE) &&              \
+		     (ARM64_GIC_IRQ_ENCODE(type_val, irq_val) < GICV3_VIRT_IRQ_COUNT),             \
+		     "emulated device interrupt INTID must be a virtual SPI in 32-63");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ_qemu_ivshmem_flat_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ_qemu_ivshmem_flat(type_val, irq_val, flags_val)      \
+	BUILD_ASSERT(((flags_val) & IRQ_TYPE_EDGE) != 0U,                                          \
+		     "qemu,ivshmem-flat interrupt must be edge-triggered");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ(compat_tok, type_val, irq_val, flags_val)            \
+	COND_CODE_1(ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ_##compat_tok##_EXISTS,                   \
+		    (ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ_##compat_tok(type_val, irq_val,         \
+									flags_val)),               \
+		    ())
+
+#define ZVISOR_DT_ARCH_ASSERT_PASSTHROUGH(host_type_val, host_irq_val, guest_type_val,             \
+					  guest_irq_val, flags_val)                                \
+	BUILD_ASSERT(ARM64_GIC_IRQ_VALID(host_type_val, host_irq_val),                             \
+		     "Host GIC interrupt must be SPI 0-987 or PPI 0-15");                          \
+	BUILD_ASSERT(ARM64_GIC_IRQ_VALID(guest_type_val, guest_irq_val),                           \
+		     "Guest GIC interrupt must be SPI 0-987 or PPI 0-15");                         \
+	BUILD_ASSERT(ARM64_GIC_IRQ_ENCODE(guest_type_val, guest_irq_val) ==                        \
+		     ARM64_GIC_IRQ_ENCODE(host_type_val, host_irq_val),                            \
+		     "passthrough Guest INTID must match Host INTID");                             \
+	BUILD_ASSERT(GIC_IS_SPI(ARM64_GIC_IRQ_ENCODE(guest_type_val, guest_irq_val)),              \
+		     "passthrough GIC interrupt INTID must be an SPI in 32-1019");                 \
+	BUILD_ASSERT(ARM64_GIC_IRQ_ENCODE(guest_type_val, guest_irq_val) <                         \
+		     GICV3_VIRT_MAX_ASSIGNED_INTID,                                                \
+		     "passthrough GIC interrupt INTID exceeds GICV3_VIRT_MAX_ASSIGNED_INTID");     \
+	BUILD_ASSERT(ARM64_GIC_IRQ_ENCODE(host_type_val, host_irq_val) <                           \
+		     (uint32_t)CONFIG_NUM_IRQS,                                                    \
+		     "passthrough Host IRQ exceeds CONFIG_NUM_IRQS");                              \
+	BUILD_ASSERT((((flags_val) & IRQ_TYPE_EDGE) == 0U) &&                                      \
+		     (((flags_val) & IRQ_TYPE_LEVEL) != 0U),                                       \
+		     "passthrough GIC SPI must be level-triggered");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_gic_v3_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_gic_v3(vcpu_cnt, reg_cnt, r0_sz, r1_sz, irq_cnt)            \
+	BUILD_ASSERT(((reg_cnt) == 2U) && (UINT64_C(r0_sz) == GICV3_VIRT_GICD_SIZE) &&             \
+		     (UINT64_C(r1_sz) == ((uint64_t)(vcpu_cnt) * GICV3_VIRT_GICR_FRAME_SIZE)),     \
+		     "GICv3 emulator requires a 64 KiB GICD window and a 128 KiB per-vCPU GICR "   \
+		     "window");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_gic_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_gic ZVISOR_DT_ARCH_ASSERT_VDEV_arm_gic_v3
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_regions_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_regions(cell_cnt, val)            \
+	BUILD_ASSERT(((cell_cnt) == 1U) && ((UINT64_C(val)) == 1U),                                \
+		     "GICv3 emulator requires redistributor-regions = <1>");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_redistributor_regions_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_redistributor_regions                              \
+	ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_regions
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_stride_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_stride(cell_cnt, val)             \
+	BUILD_ASSERT(((cell_cnt) == 1U) &&                                                         \
+		     (((UINT64_C(val)) == 0U) || ((UINT64_C(val)) == GICV3_VIRT_GICR_FRAME_SIZE)), \
+		     "GICv3 redistributor-stride must be 0 or 0x20000");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_redistributor_stride_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_redistributor_stride                               \
+	ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_arm_gic_v3_redistributor_stride
+
+#if defined(ARM_TIMER_NODE)
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_armv8_timer_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_arm_armv8_timer(vcpu_cnt, reg_cnt, r0_sz, r1_sz, irq_cnt)       \
+	BUILD_ASSERT((irq_cnt) >= 3U,                                                              \
+		     "arm,armv8-timer requires a virtual timer interrupt at index 2");
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT_arm_armv8_timer_2_EXISTS 1
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT_arm_armv8_timer_2(type_val, irq_val)                     \
+	BUILD_ASSERT(ARM64_GIC_IRQ_ENCODE(type_val, irq_val) == ARM_TIMER_VIRTUAL_IRQ,             \
+		     "Guest virtual timer INTID differs from Host virtual timer INTID");
+#endif
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV(compat_tok, vcpu_cnt, reg_cnt, r0_sz, r1_sz, irq_cnt)           \
+	COND_CODE_1(ZVISOR_DT_ARCH_ASSERT_VDEV_##compat_tok##_EXISTS,                              \
+		    (ZVISOR_DT_ARCH_ASSERT_VDEV_##compat_tok(vcpu_cnt, reg_cnt, r0_sz, r1_sz,      \
+							     irq_cnt)),                            \
+		    ())
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_PROP(compat_tok, prop_tok, cell_cnt, val)                       \
+	COND_CODE_1(ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_##compat_tok##_##prop_tok##_EXISTS,            \
+		    (ZVISOR_DT_ARCH_ASSERT_VDEV_PROP_##compat_tok##_##prop_tok(cell_cnt, val)), ())
+
+#define ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT(compat_tok, idx, type_val, irq_val)                      \
+	BUILD_ASSERT(ARM64_GIC_IRQ_VALID(type_val, irq_val),                                       \
+		     "GIC interrupt must be SPI 0-987 or PPI 0-15");                               \
+	COND_CODE_1(ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT_##compat_tok##_##idx##_EXISTS,               \
+		    (ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT_##compat_tok##_##idx(type_val, irq_val)),   \
+		    ())
+
+ZVISOR_GENERATED_ARCH_ASSERTS
 
 #define ARM64_STAGE2_VM_STRIDE \
 	ROUND_UP((size_t)CONFIG_ZVISOR_ARM64_STAGE2_MAX_TABLES, \
@@ -820,16 +934,21 @@ static int update_device_irqs(const struct zvisor_vm *vm,
 	for (size_t i = 0U; i < vm->config->vdev_count; i++) {
 		const struct zvisor_vdev *vdev = &vm->config->vdevs[i];
 		const struct zvisor_vdev_api *api = zvisor_vdev_api(vdev);
-		uint32_t irq = vdev->config->irq;
+		uint32_t irq;
 
-		if (irq == 0U) {
+		if (!vdev->config->has_irq) {
 			continue;
 		}
+		if (!ARM64_GIC_IRQ_VALID(vdev->config->irq_type, vdev->config->irq)) {
+			ret = -EINVAL;
+			goto out;
+		}
+		irq = ARM64_GIC_IRQ_ENCODE(vdev->config->irq_type, vdev->config->irq);
 		if (irq < ARM64_GIC_SPI_BASE || irq >= GICV3_VIRT_IRQ_COUNT) {
 			ret = -EINVAL;
 			goto out;
 		}
-		if (vdev->config->irq_edge) {
+		if ((vdev->config->irq_flags & IRQ_TYPE_EDGE) != 0U) {
 			if (api->irq_pending(vdev->data->instance)) {
 				latched |= BIT64(irq);
 			}
@@ -1012,18 +1131,34 @@ int zvisor_arch_vm_create(const struct zvisor_vm *vm)
 	}
 	for (size_t i = 0U; i < config->passthrough_count; i++) {
 		const struct zvisor_passthrough *irq = &config->passthroughs[i];
+		uint32_t host_irq;
+		uint32_t guest_irq;
 
-		owners[i].host_irq = irq->host_irq;
-		owners[i].guest_irq = irq->guest_irq;
+		if (!ARM64_GIC_IRQ_VALID(irq->host_irq_type, irq->host_irq) ||
+		    !ARM64_GIC_IRQ_VALID(irq->guest_irq_type, irq->guest_irq)) {
+			return -EINVAL;
+		}
+		host_irq = ARM64_GIC_IRQ_ENCODE(irq->host_irq_type, irq->host_irq);
+		guest_irq = ARM64_GIC_IRQ_ENCODE(irq->guest_irq_type, irq->guest_irq);
+		if (host_irq >= (uint32_t)CONFIG_NUM_IRQS ||
+		    guest_irq != host_irq || !GIC_IS_SPI(guest_irq)) {
+			return -EINVAL;
+		}
+		owners[i].host_irq = host_irq;
+		owners[i].guest_irq = guest_irq;
 		owners[i].priority = irq->priority;
 	}
 	for (size_t i = 0U; i < config->vdev_count; i++) {
 		const struct zvisor_vdev *vdev = &config->vdevs[i];
-		uint32_t irq = vdev->config->irq;
+		uint32_t irq;
 
-		if (irq == 0U) {
+		if (!vdev->config->has_irq) {
 			continue;
 		}
+		if (!ARM64_GIC_IRQ_VALID(vdev->config->irq_type, vdev->config->irq)) {
+			return -EINVAL;
+		}
+		irq = ARM64_GIC_IRQ_ENCODE(vdev->config->irq_type, vdev->config->irq);
 		if (irq < ARM64_GIC_SPI_BASE || irq >= GICV3_VIRT_IRQ_COUNT) {
 			return -EINVAL;
 		}
@@ -1041,9 +1176,7 @@ int zvisor_arch_vm_create(const struct zvisor_vm *vm)
 
 	ret = 0;
 	for (size_t i = 0U; i < config->passthrough_count; i++) {
-		ret = zvisor_irq_route_register(vm,
-						config->passthroughs[i].host_irq,
-						(uint8_t)boot_cpu);
+		ret = zvisor_irq_route_register(vm, owners[i].host_irq, (uint8_t)boot_cpu);
 		if (ret != 0) {
 			break;
 		}

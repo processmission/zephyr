@@ -20,8 +20,10 @@ Layout and Pipeline
    ├── split.py                            Pre-EDT split of zephyr,zvisor containers
    ├── gen_defines.py                      Host zvisor_generated.h and zvisor_vms.inc
    ├── zvisorlib.py                        Shared resource model, bindings, and atomic I/O
-   ├── extract.py                          Host and VM resource extraction
-   └── validate.py                         Host ownership and built Guest EDT/Kconfig checks
+   ├── extract.py                          VM subtree extraction from preprocessed Host DTS
+   ├── host_dt.py                          Host EDT address translation and snapshot helpers
+   ├── validate.py                         Host ownership and VM resource validation
+   └── check_guest.py                      Built Guest EDT/Kconfig and shared-VM checks
 
 The build pipeline runs in three stages:
 
@@ -40,7 +42,7 @@ The build pipeline runs in three stages:
    application's ``boards/zvisor_vm.overlay``, driver bindings in ``dts/bindings``, and
    configuration settings in ``prj.conf``. Sysbuild builds the Guest with
    ``CONFIG_BUILD_OUTPUT_BIN=y`` and ``CONFIG_BUILD_OUTPUT_INFO_HEADER=y``. Before embedding
-   the image, ``validate.py`` checks its compiled EDT and Kconfig against its VM in
+   the image, ``check_guest.py`` checks its compiled EDT and Kconfig against its VM in
    ``zvisor.json``, and ``zvisor_gen_entry.cmake`` validates ``zephyr_image_info.h`` and
    the Guest binary against boot RAM.
 
@@ -123,13 +125,12 @@ To check a separately built Guest:
 
 .. code-block:: console
 
-   python scripts/zvisor/dts/validate.py \
+   python scripts/zvisor/dts/check_guest.py \
      --zvisor build/host/zephyr/zvisor/zvisor.json --vm-id 0 \
      --edt-pickle build/guest/zephyr/edt.pickle --config build/guest/zephyr/.config
 
 The checker compares vCPU IDs and timebases, named register windows, boot RAM, device
-compatibles, GIC redistributor layout and interrupt routing. It checks ``CONFIG_SMP`` and
-``CONFIG_MP_MAX_NUM_CPUS`` against the vCPU count and requires ``CONFIG_NUM_IRQS`` to cover
-the highest assigned virtual interrupt ID.
+compatibles and interrupt routing. It checks ``CONFIG_SMP`` and
+``CONFIG_MP_MAX_NUM_CPUS`` against the vCPU count.
 Pass ``--shared-vm-id`` for each additional VM using the same image to validate the shared
 Guest hardware description, memory permissions and boot vCPU.

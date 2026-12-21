@@ -332,14 +332,6 @@ static int vm_validate_resources(const struct zvisor_vm *vm)
 			}
 		}
 	}
-	for (size_t i = 0U; i < config->passthrough_count; i++) {
-		if (config->passthroughs[i].host_irq >= (uint32_t)CONFIG_NUM_IRQS) {
-			LOG_ERR("vm%" PRIu32 ": passthrough Host IRQ %" PRIu32
-				" exceeds CONFIG_NUM_IRQS",
-				config->id, config->passthroughs[i].host_irq);
-			return -EINVAL;
-		}
-	}
 	return 0;
 }
 

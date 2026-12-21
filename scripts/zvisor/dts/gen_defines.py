@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -26,6 +27,97 @@ def c_string(value: str) -> str:
 
 def c_hex(value: int) -> str:
     return f"0x{value:x}"
+
+
+def c_ident(value: str) -> str:
+    return re.sub(r"[^0-9A-Za-z]+", "_", value).strip("_")
+
+
+_SKIP_ASSERT_PROPS = frozenset(
+    {
+        "compatible",
+        "status",
+        "reg",
+        "reg-names",
+        "phandle",
+        "linux,phandle",
+        "interrupt-controller",
+        "interrupt-parent",
+        "interrupts",
+    }
+)
+
+
+def _collect_vm_asserts(vm: zvisorlib.VM) -> list[str]:
+    nodes = {node.path: node for node in zvisorlib.enabled_nodes(vm.tree)}
+    vcpu_count = len(vm.vcpus)
+    entries: list[str] = []
+
+    for device in vm.devices:
+        node = nodes.get(device.path)
+        compats = node.strings("compatible") if node is not None else (device.model,)
+        reg_count = len(device.registers)
+        r0_size = device.registers[0].size if reg_count > 0 else 0
+        r1_size = device.registers[1].size if reg_count > 1 else 0
+        irq_count = len(device.irqs)
+
+        for compat in compats:
+            compat_tok = c_ident(compat)
+            if not compat_tok or compat_tok[0].isdigit():
+                continue
+            entries.append(
+                f"ZVISOR_DT_ARCH_ASSERT_VDEV({compat_tok}, {vcpu_count}U, {reg_count}U, "
+                f"{c_hex(r0_size)}, {c_hex(r1_size)}, {irq_count}U)"
+            )
+            for irq_idx, (irq_type, irq_num) in enumerate(device.irqs):
+                entries.append(
+                    f"ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ_AT({compat_tok}, {irq_idx}, "
+                    f"{irq_type}U, {irq_num}U)"
+                )
+            if device.irq is not None:
+                entries.append(
+                    f"ZVISOR_DT_ARCH_ASSERT_VDEV_COMPAT_IRQ({compat_tok}, "
+                    f"{device.irq_type}U, {device.irq}U, {c_hex(device.irq_flags)})"
+                )
+            if node is None:
+                continue
+            for prop in node.properties:
+                if prop.name.startswith("#") or prop.name in _SKIP_ASSERT_PROPS:
+                    continue
+                prop_tok = c_ident(prop.name)
+                if not prop_tok or prop_tok[0].isdigit():
+                    continue
+                if (
+                    prop.kind == "cells"
+                    and isinstance(prop.value, tuple)
+                    and prop.value
+                    and all(
+                        isinstance(item, int) and not isinstance(item, bool) for item in prop.value
+                    )
+                ):
+                    cell_cnt = len(prop.value)
+                    joined = zvisorlib.join_cells(prop.value) if cell_cnt <= 2 else 0
+                else:
+                    cell_cnt = 0
+                    joined = 0
+                entries.append(
+                    f"ZVISOR_DT_ARCH_ASSERT_VDEV_PROP({compat_tok}, {prop_tok}, "
+                    f"{cell_cnt}U, {c_hex(joined)})"
+                )
+
+        if device.irq is not None:
+            entries.append(
+                f"ZVISOR_DT_ARCH_ASSERT_VDEV_IRQ({device.irq_type}U, {device.irq}U, "
+                f"{c_hex(device.irq_flags)})"
+            )
+
+    for item in vm.passthrough:
+        entries.append(
+            f"ZVISOR_DT_ARCH_ASSERT_PASSTHROUGH({item.host_irq_type}U, {item.host_irq}U, "
+            f"{item.guest_irq_type}U, {item.guest_irq}U, {c_hex(item.irq_flags)})"
+        )
+
+    return entries
 
 
 def permissions(flags: str) -> str:
@@ -98,8 +190,9 @@ def emit_vm(
             lines,
             f"ZVISOR_DT_VDEV_CONFIGS_DEFINE({vm_name},",
             [
-                f"ZVISOR_DT_VDEV_CONFIG({device.irq or 0}, {device.priority}, "
-                f"{str(device.irq_edge).lower()}, {device.group_id}U)"
+                f"ZVISOR_DT_VDEV_CONFIG({'true' if device.irq is not None else 'false'}, "
+                f"{device.irq_type}U, {device.irq or 0}U, {device.priority}, "
+                f"{c_hex(device.irq_flags)}, {device.group_id}U)"
                 for device in devices
             ],
         )
@@ -130,8 +223,8 @@ def emit_vm(
             lines,
             f"ZVISOR_DT_PASSTHROUGHS_DEFINE({vm_name},",
             [
-                f"ZVISOR_DT_PASSTHROUGH({item.host_irq or 0}, {item.guest_irq or 0},"
-                f" {item.priority})"
+                f"ZVISOR_DT_PASSTHROUGH({item.host_irq_type}U, {item.host_irq}U, "
+                f"{item.guest_irq_type}U, {item.guest_irq}U, {item.priority})"
                 for item in vm.passthrough
             ],
         )
@@ -204,6 +297,11 @@ def render_header(resolved: zvisorlib.Zvisor) -> str:
         for device in vm.devices
         if device.model == zvisorlib.IVSHMEM_FLAT_COMPAT
     )
+    arch_asserts = [
+        f"ZVISOR_DT_ARCH_ASSERT_HOST_IRQ({irq_type}U, {irq_num}U)"
+        for irq_type, irq_num in resolved.host_irqs
+    ]
+    arch_asserts.extend(entry for vm in resolved.vms for entry in _collect_vm_asserts(vm))
     lines = [
         "/* SPDX-License-Identifier: Apache-2.0 */",
         "/* Generated from the Host devicetree; do not edit. */",
@@ -218,10 +316,15 @@ def render_header(resolved: zvisorlib.Zvisor) -> str:
         f"#define ZVISOR_GENERATED_MAX_VIRQ_PER_VM {max_virq}",
         f"#define ZVISOR_GENERATED_IVSHMEM_FLAT_COUNT {ivshmem_flat_count}",
         "#define ZVISOR_GENERATED_VM_VCPU_COUNTS { " + vcpu_initializer + " }",
-        "",
-        "#endif /* ZEPHYR_ZVISOR_GENERATED_H_ */",
-        "",
     ]
+    if arch_asserts:
+        lines.append("#define ZVISOR_GENERATED_ARCH_ASSERTS \\")
+        for idx, entry in enumerate(arch_asserts):
+            suffix = " \\" if idx + 1 < len(arch_asserts) else ""
+            lines.append(f"\t{entry}{suffix}")
+    else:
+        lines.append("#define ZVISOR_GENERATED_ARCH_ASSERTS")
+    lines.extend(["", "#endif /* ZEPHYR_ZVISOR_GENERATED_H_ */", ""])
     return "\n".join(lines)
 
 

@@ -40,7 +40,9 @@ struct zvisor_vm_vcpu_boot {
 };
 
 struct zvisor_passthrough {
+	uint32_t host_irq_type;
 	uint32_t host_irq;
+	uint32_t guest_irq_type;
 	uint32_t guest_irq;
 	uint8_t priority;
 };

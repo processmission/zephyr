@@ -148,7 +148,7 @@ int zvisor_vdev_resolve_all(const struct zvisor_vm *vm)
 				ret);
 			return ret;
 		}
-		if ((vdev->config->irq != 0U) && (api->irq_pending == NULL)) {
+		if (vdev->config->has_irq && (api->irq_pending == NULL)) {
 			LOG_ERR("vm%" PRIu32 ": device %s (%s) missing irq_pending handler",
 				config->id,
 				vdev->name != NULL ? vdev->name : "<unnamed>",

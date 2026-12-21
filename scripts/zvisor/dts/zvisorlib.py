@@ -14,9 +14,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from devicetree import dtlib
+import yaml
+from devicetree import dtlib, edtlib
 
-RESOURCE_SCHEMA_VERSION = 10
+RESOURCE_SCHEMA_VERSION = 12
 UINT64_MAX = (1 << 64) - 1
 UINT32_MAX = (1 << 32) - 1
 UINT16_MAX = (1 << 16) - 1
@@ -26,20 +27,17 @@ DEFAULT_BINDINGS_DIR = Path(__file__).resolve().parents[3] / "dts" / "bindings"
 ZVISOR_COMPAT = "zephyr,zvisor"
 VM_COMPAT = "zephyr,zvisor-vm"
 IVSHMEM_FLAT_COMPAT = "qemu,ivshmem-flat"
-VM_VCPUS_PROP = "zephyr,zvisor-vcpus"
-VM_BOOT_CPU_PROP = "zephyr,zvisor-boot-cpu"
-VM_MEMORY_PROP = "zephyr,zvisor-memory"
-VM_PASSTHROUGH_PROP = "zephyr,zvisor-passthrough"
-VM_VIRTUAL_PROP = "zephyr,zvisor-virtual"
-VM_MAP_PROPS = frozenset(
-    {
-        VM_VCPUS_PROP,
-        VM_BOOT_CPU_PROP,
-        VM_MEMORY_PROP,
-        VM_PASSTHROUGH_PROP,
-        VM_VIRTUAL_PROP,
-    }
-)
+
+
+@functools.cache
+def vm_map_props(bindings_dir: Path = DEFAULT_BINDINGS_DIR) -> frozenset[str]:
+    binding = yaml.safe_load((bindings_dir / "zvisor" / f"{VM_COMPAT}.yaml").read_text())
+    return frozenset(name for name in binding["properties"] if name.startswith("zephyr,zvisor-"))
+
+
+@functools.cache
+def vm_pair_props(bindings_dir: Path = DEFAULT_BINDINGS_DIR) -> frozenset[str]:
+    return vm_map_props(bindings_dir) - {"zephyr,zvisor-virtual", "zephyr,zvisor-boot-cpu"}
 
 
 class ZvisorError(Exception):
@@ -184,9 +182,11 @@ class Device:
     path: str
     model: str
     registers: tuple[Register, ...]
+    irq_type: int = 0
     irq: int | None = None
     priority: int = 0xA0
-    irq_edge: bool = False
+    irq_flags: int = 0
+    irqs: tuple[tuple[int, int], ...] = ()
     group_id: int = 0
 
 
@@ -196,9 +196,12 @@ class Passthrough:
     host_path: str
     registers: tuple[Register, ...]
     host_registers: tuple[Register, ...]
-    host_irq: int | None = None
-    guest_irq: int | None = None
+    host_irq_type: int
+    host_irq: int
+    guest_irq_type: int
+    guest_irq: int
     priority: int = 0xA0
+    irq_flags: int = 0
 
 
 @dataclass(frozen=True)
@@ -220,15 +223,15 @@ class VM:
 class Zvisor:
     memories: tuple[MemorySource, ...]
     vms: tuple[VM, ...]
+    host_irqs: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
 class HostSnapshot:
     ram_start: int
     ram_size: int
-    irq_users: dict[tuple[str, int], tuple[str, ...]]
+    irq_users: dict[tuple[str, int, int], tuple[str, ...]]
     active_regs: tuple[tuple[int, int, str], ...]
-    vtimer_irq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -240,37 +243,120 @@ class ResourceMap:
     boot_cpu: int | None
 
 
-def is_arm_gic(compats: tuple[str, ...] | list[str]) -> bool:
-    return "arm,gic" in compats or "arm,gic-v3" in compats
+@functools.cache
+def _binding_fname2path(bindings_dirs: tuple[Path, ...]) -> dict[str, str]:
+    fname2path: dict[str, str] = {}
+    for bindings_dir in bindings_dirs:
+        if not bindings_dir.is_dir():
+            continue
+        for path in sorted(bindings_dir.rglob("*")):
+            if path.is_file() and path.suffix in (".yaml", ".yml"):
+                fname2path.setdefault(path.name, str(path))
+    return fname2path
 
 
-def map_irq(compats: tuple[str, ...] | list[str], cell_type: int | None, irq: int) -> int:
-    """Map an interrupt specifier to a linear IRQ number, matching Zephyr gen_defines.py."""
-    if is_arm_gic(compats):
-        if cell_type == 0:
-            return irq + 32
-        if cell_type == 1:
-            if irq >= 16:
-                raise ZvisorError(f"GIC PPI {irq} is outside PPI range 0-15")
-            return irq + 16
-        raise ZvisorError("unsupported GIC interrupt type")
-    return irq
+@functools.cache
+def _interrupt_cell_names(
+    compats: tuple[str, ...],
+    bindings_dirs: tuple[Path, ...] = (DEFAULT_BINDINGS_DIR,),
+) -> tuple[str, ...] | None:
+    fname2path = _binding_fname2path(bindings_dirs)
+    for compat in compats:
+        path = fname2path.get(f"{compat}.yaml") or fname2path.get(f"{compat}.yml")
+        if path is None:
+            continue
+        try:
+            binding = edtlib.Binding(path, fname2path)
+        except edtlib.EDTError:
+            continue
+        names = binding.specifier2cells.get("interrupt")
+        if names:
+            return tuple(names)
+    return None
 
 
-def edt_specifier_irq(specifier) -> tuple[str, int, int] | None:
+def decode_irq_cells(
+    compats: tuple[str, ...] | list[str],
+    cells: tuple[int, ...],
+    context: str,
+    *,
+    cell_names: tuple[str, ...] | list[str] | None = None,
+    bindings_dirs: tuple[Path, ...] = (DEFAULT_BINDINGS_DIR,),
+) -> dict[str, int]:
+    names = (
+        tuple(cell_names)
+        if cell_names is not None
+        else _interrupt_cell_names(tuple(compats), bindings_dirs)
+    )
+    if names is not None:
+        if len(cells) != len(names):
+            raise ZvisorError(
+                f"{context}: interrupt specifier has {len(cells)} cells, expected {len(names)}"
+            )
+        return dict(zip(names, cells, strict=True))
+    if not cells:
+        raise ZvisorError(f"{context}: interrupt specifier cannot be empty")
+    data: dict[str, int] = {"irq": cells[0]}
+    if len(cells) > 1:
+        data["flags"] = cells[1]
+    if len(cells) > 2:
+        data["priority"] = cells[2]
+    return data
+
+
+def decode_irq_specifier(
+    compats: tuple[str, ...] | list[str],
+    cells: tuple[int, ...],
+    context: str,
+    *,
+    cell_names: tuple[str, ...] | list[str] | None = None,
+    bindings_dirs: tuple[Path, ...] = (DEFAULT_BINDINGS_DIR,),
+) -> tuple[int, int, int, int]:
+    data = decode_irq_cells(
+        compats, cells, context, cell_names=cell_names, bindings_dirs=bindings_dirs
+    )
+    if "irq" not in data:
+        raise ZvisorError(f"{context}: interrupt specifier has no irq cell")
+    irq_type = data.get("type", 0)
+    irq = data["irq"]
+    flags = data.get("flags", 0)
+    priority = data.get("priority", 0xA0)
+    require_uint(irq_type, context, UINT32_MAX)
+    require_uint(irq, context, UINT32_MAX)
+    require_uint(flags, context, UINT32_MAX)
+    require_uint(priority, context, 0xFF)
+    return irq_type, irq, flags, priority
+
+
+def edt_specifier_irq(specifier) -> tuple[str, int, int, int] | None:
     controller = specifier.controller
     if controller is None:
         return None
     data = specifier.data
     irq = data.get("irq")
-    if not isinstance(irq, int):
+    if not isinstance(irq, int) or isinstance(irq, bool):
         return None
+    cell_names = (
+        controller.binding.specifier2cells.get("interrupt", ())
+        if controller.binding is not None
+        else ()
+    )
     cell_type = data.get("type")
-    if is_arm_gic(controller.compats) and not isinstance(cell_type, int):
-        return None
-    intid = map_irq(controller.compats, cell_type if isinstance(cell_type, int) else None, irq)
+    if "type" in cell_names:
+        if not isinstance(cell_type, int) or isinstance(cell_type, bool):
+            return None
+        irq_type = cell_type
+    else:
+        irq_type = (
+            cell_type if isinstance(cell_type, int) and not isinstance(cell_type, bool) else 0
+        )
     flags = data.get("flags", 0)
-    return controller.path, intid, flags if isinstance(flags, int) else 0
+    return (
+        controller.path,
+        irq_type,
+        irq,
+        flags if isinstance(flags, int) and not isinstance(flags, bool) else 0,
+    )
 
 
 def read_config(path: Path) -> dict[str, str]:
@@ -600,10 +686,17 @@ def _decode(kind: typing.Any, value: typing.Any, context: str) -> typing.Any:
                 pass
     elif origin is tuple:
         if isinstance(value, list):
-            item = typing.get_args(kind)[0]
-            return tuple(
-                _decode(item, entry, f"{context}[{index}]") for index, entry in enumerate(value)
-            )
+            args = typing.get_args(kind)
+            if len(args) == 2 and args[1] is Ellipsis:
+                return tuple(
+                    _decode(args[0], entry, f"{context}[{index}]")
+                    for index, entry in enumerate(value)
+                )
+            if len(value) == len(args):
+                return tuple(
+                    _decode(arg, entry, f"{context}[{index}]")
+                    for index, (arg, entry) in enumerate(zip(args, value, strict=True))
+                )
     elif dataclasses.is_dataclass(kind):
         fields = _record_fields(kind)
         if isinstance(value, dict) and value.keys() == {name for name, _ in fields}:
@@ -612,6 +705,27 @@ def _decode(kind: typing.Any, value: typing.Any, context: str) -> typing.Any:
             )
             if kind is Property:
                 return _validate_property_record(record, context)
+            if kind is Device:
+                require_uint(record.irq_type, f"{context}.irq_type", UINT32_MAX)
+                if record.irq is not None:
+                    require_uint(record.irq, f"{context}.irq", UINT32_MAX)
+                require_uint(record.priority, f"{context}.priority", 0xFF)
+                require_uint(record.irq_flags, f"{context}.irq_flags", UINT32_MAX)
+                require_uint(record.group_id, f"{context}.group_id", UINT32_MAX)
+                for idx, (irq_type, irq_num) in enumerate(record.irqs):
+                    require_uint(irq_type, f"{context}.irqs[{idx}][0]", UINT32_MAX)
+                    require_uint(irq_num, f"{context}.irqs[{idx}][1]", UINT32_MAX)
+            elif kind is Passthrough:
+                require_uint(record.host_irq_type, f"{context}.host_irq_type", UINT32_MAX)
+                require_uint(record.host_irq, f"{context}.host_irq", UINT32_MAX)
+                require_uint(record.guest_irq_type, f"{context}.guest_irq_type", UINT32_MAX)
+                require_uint(record.guest_irq, f"{context}.guest_irq", UINT32_MAX)
+                require_uint(record.priority, f"{context}.priority", 0xFF)
+                require_uint(record.irq_flags, f"{context}.irq_flags", UINT32_MAX)
+            elif kind is Zvisor:
+                for idx, (irq_type, irq_num) in enumerate(record.host_irqs):
+                    require_uint(irq_type, f"{context}.host_irqs[{idx}][0]", UINT32_MAX)
+                    require_uint(irq_num, f"{context}.host_irqs[{idx}][1]", UINT32_MAX)
             return record
     elif (
         isinstance(kind, type)

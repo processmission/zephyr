@@ -7,6 +7,7 @@
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/interrupt_controller/gic.h>
 #include <zephyr/drivers/interrupt_controller/gicv3_virt.h>
+#include <zephyr/dt-bindings/interrupt-controller/arm-gic.h>
 #include <zephyr/kernel.h>
 #include <zephyr/kernel/internal/mm.h>
 #include <zephyr/sys/sys_io.h>
@@ -166,8 +167,12 @@ ZTEST(zvisor_passthrough, test_pl031_passthrough_e2e)
 
 	zassert_not_null(vm);
 	zassert_equal(vm->config->passthrough_count, 1U);
-	zassert_equal(vm->config->passthroughs[0].host_irq, PL031_INTID);
-	zassert_equal(vm->config->passthroughs[0].guest_irq, PL031_INTID);
+	zassert_equal(vm->config->passthroughs[0].host_irq_type, GIC_SPI);
+	zassert_equal(vm->config->passthroughs[0].host_irq,
+		      PL031_INTID - GIC_SPI_INT_BASE);
+	zassert_equal(vm->config->passthroughs[0].guest_irq_type, GIC_SPI);
+	zassert_equal(vm->config->passthroughs[0].guest_irq,
+		      PL031_INTID - GIC_SPI_INT_BASE);
 	zassert_equal(phys_spi_enabled(PL031_INTID), 0U);
 	zassert_equal(phys_spi_active(PL031_INTID), 0U);
 

@@ -377,6 +377,7 @@ function(dts_edt_pickle)
       CMAKE_CONFIGURE_DEPENDS
       ${ZEPHYR_BASE}/scripts/zvisor/dts/split.py
       ${ZEPHYR_BASE}/scripts/zvisor/dts/validate.py
+      ${ZEPHYR_BASE}/scripts/zvisor/dts/host_dt.py
       ${ZEPHYR_BASE}/scripts/zvisor/dts/extract.py
       ${ZEPHYR_BASE}/scripts/zvisor/dts/zvisorlib.py
       ${zvisor_bindings}

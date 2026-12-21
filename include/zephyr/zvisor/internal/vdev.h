@@ -54,9 +54,11 @@ struct zvisor_vdev_backend {
 int zvisor_vdev_registry_validate(void);
 
 struct zvisor_vdev_config {
+	uint32_t irq_type;
 	uint32_t irq;
 	uint8_t irq_priority;
-	bool irq_edge;
+	uint32_t irq_flags;
+	bool has_irq;
 	uint32_t group_id;
 };
 
