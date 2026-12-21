@@ -73,10 +73,10 @@ void zvisor_vcpu_threads_boot_complete(void);
  * initializes per-VM synchronization primitives and vCPU state, and resolves
  * physical CPU assignments.
  *
- * @param vm VM to prepare.
+ * @param vm Nonnull VM to prepare.
  *
  * @retval 0 The VM is prepared in @ref ZVISOR_VM_DEFINED.
- * @retval -EINVAL @p vm is NULL or has invalid device or payload metadata.
+ * @retval -EINVAL @p vm has invalid region, device, or payload metadata.
  * @retval -EBUSY @p vm is already initialized in a live state.
  * @retval -ENODEV A declared virtual device has no registered backend.
  * @retval -ERANGE Payload bounds overflow or a CPU identity is out of range.
@@ -167,26 +167,26 @@ void zvisor_vm_fault_try_finish(const struct zvisor_vm *vm, k_timepoint_t deadli
  * Closes operation admission and signals @ref zvisor_vm_data::fault_event so
  * waiters observe the fault immediately.
  *
- * @param vm Target VM.
+ * @param vm Nonnull target VM.
  *
  * @retval true A new fault was latched on a @ref ZVISOR_VM_RUNNING VM.
- * @retval false @p vm is NULL, not running, or already has a latched fault.
+ * @retval false @p vm is not running or already has a latched fault.
  */
 bool zvisor_vm_fault_request(const struct zvisor_vm *vm);
 
 /**
- * @brief Request an asynchronous Guest-initiated VM power transition.
+ * @brief Request an asynchronous Guest initiated VM power transition.
  *
  * Closes operation admission and requests every vCPU thread to stop. The
  * boot vCPU thread completes the transition after acknowledging its stop.
  *
- * @param vm Target VM.
+ * @param vm Nonnull target VM.
  * @param action Requested power transition (@ref ZVISOR_VM_POWER_OFF or
  *        @ref ZVISOR_VM_POWER_RESET).
  *
  * @retval true A new power action was latched.
- * @retval false @p vm is invalid, not running, already stopping/faulted, or
- *         already has a pending power action.
+ * @retval false @p action is invalid, or @p vm is not running, already
+ *         stopping/faulted, or already has a pending power action.
  */
 bool zvisor_vm_power_request(const struct zvisor_vm *vm,
 			     enum zvisor_vm_power_action action);
@@ -227,23 +227,23 @@ typedef int (*zvisor_payload_copy_t)(uint64_t destination_hpa,
  * Verifies that the payload fits inside non-shareable private RAM and that
  * the boot entry lies in executable private RAM and passes architecture checks.
  *
- * @param vm VM to validate.
+ * @param vm Nonnull VM to validate.
  *
  * @retval 0 Payload placement and boot entry are valid.
- * @retval -EINVAL @p vm is NULL or the payload does not fit in private RAM.
+ * @retval -EINVAL Payload bounds are NULL or the payload does not fit in private RAM.
  * @retval -ERANGE Payload bounds are empty or invalid.
- * @retval -EACCES Boot entry is unmapped, non-executable, shareable, or misaligned.
+ * @retval -EACCES Boot entry is unmapped, nonexecutable, shareable, or misaligned.
  */
 int zvisor_payload_validate(const struct zvisor_vm *vm);
 
 /**
  * @brief Copy a VM's embedded Guest payload into its private RAM.
  *
- * @param vm Target VM.
- * @param copy Copy callback transferring bytes to Host physical memory.
+ * @param vm Nonnull target VM.
+ * @param copy Nonnull copy callback transferring bytes to Host physical memory.
  *
  * @retval 0 Payload was copied successfully.
- * @retval -EINVAL @p vm or @p copy is NULL, or payload bounds are NULL.
+ * @retval -EINVAL Payload bounds are NULL.
  * @retval -ERANGE Payload bounds are empty or inverted.
  * @retval -EACCES Payload target lies outside private RAM or overflows HPA.
  * @retval -EIO @p copy returned a positive status.
@@ -252,12 +252,12 @@ int zvisor_payload_validate(const struct zvisor_vm *vm);
 int zvisor_payload_load(const struct zvisor_vm *vm, zvisor_payload_copy_t copy);
 
 /**
- * @brief Zero every non-shareable private RAM region of a VM.
+ * @brief Zero every private nonshareable RAM region of a VM.
  *
- * @param vm Target VM.
+ * @param vm Nonnull target VM.
  *
  * @retval 0 All private RAM regions were cleared.
- * @retval -EINVAL @p vm is NULL or a region has no valid Host backing.
+ * @retval -EINVAL A region has no valid Host backing.
  * @retval -ERANGE A Host physical range cannot be represented.
  * @retval -ENOTSUP A region has no direct physical backing.
  */
@@ -324,11 +324,10 @@ void zvisor_vcpu_reset(const struct zvisor_vcpu *vcpu);
  * zvisor_arch_vcpu_run(), and updates vCPU power state on
  * @ref ZVISOR_EXIT_CPU_OFF.
  *
- * @param vcpu vCPU to execute.
- * @param[out] reason Destination for the Guest exit reason on success.
+ * @param vcpu Nonnull vCPU to execute.
+ * @param[out] reason Nonnull destination for the Guest exit reason on success.
  *
  * @retval 0 Guest exited normally and @p reason was populated.
- * @retval -EINVAL @p vcpu or @p reason is NULL.
  * @retval -ECANCELED The VM or vCPU is stopping, faulted, or not running.
  * @retval -EBUSY @p vcpu is already executing.
  * @retval -EAGAIN @p vcpu is offline or starting.
@@ -342,13 +341,6 @@ int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *rea
  * @param vcpu Target vCPU.
  */
 void zvisor_vcpu_stop_request(const struct zvisor_vcpu *vcpu);
-
-/**
- * @brief Mark a vCPU as stopping when its backing thread exits.
- *
- * @param vcpu Exiting vCPU.
- */
-void zvisor_vcpu_thread_exit(const struct zvisor_vcpu *vcpu);
 
 /** @} */
 

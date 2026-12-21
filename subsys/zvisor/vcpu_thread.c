@@ -38,9 +38,6 @@ static bool thread_slot_get(const struct zvisor_vcpu *vcpu, size_t *slot)
 {
 	size_t index = 0U;
 
-	if (vcpu == NULL || vcpu->vm == NULL || vcpu->vm->config == NULL) {
-		return false;
-	}
 	STRUCT_SECTION_FOREACH(zvisor_vm, vm) {
 		if (vm == vcpu->vm) {
 			size_t vcpu_index = zvisor_vcpu_index_get(vcpu);
@@ -51,9 +48,7 @@ static bool thread_slot_get(const struct zvisor_vcpu *vcpu, size_t *slot)
 			*slot = index + vcpu_index;
 			return *slot < ARRAY_SIZE(threads);
 		}
-		if (vm->config != NULL) {
-			index += vm->config->vcpu_count;
-		}
+		index += vm->config->vcpu_count;
 	}
 	return false;
 }
@@ -73,9 +68,6 @@ struct zvisor_vcpu_thread *zvisor_vcpu_thread_get(const struct zvisor_vcpu *vcpu
 	struct zvisor_vcpu_thread *thread;
 	k_spinlock_key_t key;
 
-	if (vcpu == NULL) {
-		return NULL;
-	}
 	key = k_spin_lock(&thread_lock);
 	thread = thread_lookup_locked(vcpu);
 	k_spin_unlock(&thread_lock, key);
@@ -85,9 +77,6 @@ struct zvisor_vcpu_thread *zvisor_vcpu_thread_get(const struct zvisor_vcpu *vcpu
 enum zvisor_vcpu_thread_state
 zvisor_vcpu_thread_state_get(const struct zvisor_vcpu_thread *thread)
 {
-	if (thread == NULL) {
-		return ZVISOR_VCPU_THREAD_CREATED;
-	}
 	return (enum zvisor_vcpu_thread_state)atomic_get(&thread->state);
 }
 
@@ -222,7 +211,7 @@ static void thread_park(struct zvisor_vcpu_thread *thread)
 	const struct zvisor_vcpu *vcpu = thread->owner;
 	k_spinlock_key_t key;
 
-	zvisor_vcpu_thread_exit(vcpu);
+	zvisor_vcpu_stop_request(vcpu);
 	/* Serialize the last acknowledgment with generation allocation by stop(). */
 	key = k_spin_lock(&vcpu->vm->data->lock);
 	(void)atomic_set(&thread->stop_ack_seq, atomic_get(&thread->stop_req_seq));
@@ -338,8 +327,8 @@ static void thread_free(struct zvisor_vcpu_thread *thread)
 }
 
 static int zvisor_vcpu_thread_create(const struct zvisor_vm *vm,
-			      const struct zvisor_vcpu_config *config,
-			      struct zvisor_vcpu_thread **thread)
+				     const struct zvisor_vcpu_config *config,
+				     struct zvisor_vcpu_thread **thread)
 {
 	const struct zvisor_vcpu *vcpu;
 	struct zvisor_vcpu_thread *object;
@@ -350,13 +339,7 @@ static int zvisor_vcpu_thread_create(const struct zvisor_vm *vm,
 		CLAMP(CONFIG_ZVISOR_VCPU_THREAD_PRIORITY, 0, CONFIG_NUM_PREEMPT_PRIORITIES - 1);
 	int ret;
 
-	if (thread == NULL) {
-		return -EINVAL;
-	}
 	*thread = NULL;
-	if (vm == NULL || vm->config == NULL || config == NULL) {
-		return -EINVAL;
-	}
 	vcpu = zvisor_vcpu_get_by_id(vm, config->id);
 	if (vcpu == NULL || vcpu->config != config) {
 		return -EINVAL;
@@ -424,9 +407,6 @@ static void zvisor_vcpu_thread_prepare(struct zvisor_vcpu_thread *thread)
 	k_spinlock_key_t key;
 	int ret;
 
-	if (thread == NULL || thread->owner == NULL) {
-		return;
-	}
 	state = zvisor_vcpu_thread_state_get(thread);
 	if (state == ZVISOR_VCPU_THREAD_RUNNING ||
 	    state == ZVISOR_VCPU_THREAD_DESTROYED) {
@@ -476,9 +456,6 @@ static int zvisor_vcpu_thread_start(struct zvisor_vcpu_thread *thread)
 	const struct zvisor_vcpu *vcpu;
 	enum zvisor_vcpu_thread_state state;
 
-	if (thread == NULL || thread->owner == NULL) {
-		return -EINVAL;
-	}
 	state = zvisor_vcpu_thread_state_get(thread);
 	if (state == ZVISOR_VCPU_THREAD_DESTROYED) {
 		return -EINVAL;
@@ -523,9 +500,6 @@ static int zvisor_vcpu_thread_stop(struct zvisor_vcpu_thread *thread, k_timeout_
 	atomic_val_t target;
 	int status = 0;
 
-	if (thread == NULL || thread->owner == NULL) {
-		return -EINVAL;
-	}
 	vcpu = thread->owner;
 	if (thread_is_active_caller(thread)) {
 		return -EBUSY;
@@ -594,8 +568,7 @@ static int zvisor_vcpu_thread_destroy(struct zvisor_vcpu_thread *thread)
 	const struct zvisor_vcpu *vcpu;
 	int ret;
 
-	if (thread == NULL || thread->owner == NULL ||
-	    zvisor_vcpu_thread_state_get(thread) == ZVISOR_VCPU_THREAD_DESTROYED) {
+	if (zvisor_vcpu_thread_state_get(thread) == ZVISOR_VCPU_THREAD_DESTROYED) {
 		return -EINVAL;
 	}
 	vcpu = thread->owner;
@@ -620,18 +593,17 @@ static int zvisor_vcpu_thread_destroy(struct zvisor_vcpu_thread *thread)
 
 bool zvisor_arch_vcpu_stop_requested(const struct zvisor_vcpu *vcpu)
 {
-	return vcpu != NULL && zvisor_vcpu_is_stopping(vcpu);
+	return zvisor_vcpu_is_stopping(vcpu);
 }
 
 bool zvisor_arch_vcpu_entry_allowed(const struct zvisor_vcpu *vcpu)
 {
-	return vcpu != NULL &&
-	       atomic_get(&vcpu->data->entry_state) == ZVISOR_VCPU_ENTRY_ALLOWED;
+	return atomic_get(&vcpu->data->entry_state) == ZVISOR_VCPU_ENTRY_ALLOWED;
 }
 
 bool zvisor_arch_vcpu_ipi_clear(const struct zvisor_vcpu *vcpu)
 {
-	return vcpu != NULL && atomic_cas(&vcpu->data->pending_kick, 1, 0);
+	return atomic_cas(&vcpu->data->pending_kick, 1, 0);
 }
 
 void zvisor_vcpu_thread_signal(struct zvisor_vcpu_thread *thread)
@@ -853,12 +825,8 @@ int zvisor_vcpu_threads_destroy(const struct zvisor_vm *vm)
 
 void zvisor_vcpu_wake(const struct zvisor_vcpu *vcpu)
 {
-	struct zvisor_vcpu_data *data;
+	struct zvisor_vcpu_data *data = vcpu->data;
 
-	if (vcpu == NULL || vcpu->data == NULL) {
-		return;
-	}
-	data = vcpu->data;
 	(void)atomic_set(&data->pending_kick, 1);
 	barrier_dsync_fence_full();
 	if (atomic_get(&data->waiting) != 0) {
@@ -878,9 +846,6 @@ void zvisor_vcpu_wake(const struct zvisor_vcpu *vcpu)
 
 void zvisor_vm_wake(const struct zvisor_vm *vm)
 {
-	if (vm == NULL || vm->config == NULL) {
-		return;
-	}
 	zvisor_arch_vm_dev_irq_notify(vm);
 	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
 		if (zvisor_vcpu_is_active(&vm->config->vcpus[i])) {

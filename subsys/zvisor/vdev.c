@@ -19,10 +19,6 @@ static const struct zvisor_vdev_api *vdev_api_get(const char *compatible)
 {
 	const struct zvisor_vdev_api *api = NULL;
 
-	if (compatible == NULL) {
-		return NULL;
-	}
-
 	STRUCT_SECTION_FOREACH(zvisor_vdev_backend, backend) {
 		if (backend->compatible == NULL || backend->api == NULL ||
 		    strcmp(backend->compatible, compatible) != 0) {
@@ -72,8 +68,7 @@ static int vdev_lookup_api(const struct zvisor_vdev *vdev,
 	const struct zvisor_vdev_api *api;
 	const struct zvisor_vdev_api *resolved;
 
-	if (vdev == NULL || vdev->data == NULL || vdev->config == NULL ||
-	    !vdev_name_valid(vdev->compatible)) {
+	if (!vdev_name_valid(vdev->compatible)) {
 		return -EINVAL;
 	}
 
@@ -122,13 +117,8 @@ static int vdev_resolve(const struct zvisor_vdev *vdev)
 
 int zvisor_vdev_resolve_all(const struct zvisor_vm *vm)
 {
-	const struct zvisor_vm_config *config;
+	const struct zvisor_vm_config *config = vm->config;
 	int ret;
-
-	if (vm == NULL) {
-		return -EINVAL;
-	}
-	config = vm->config;
 
 	/*
 	 * Pass 1 checks every backend and its interrupt support before any
@@ -255,9 +245,7 @@ int zvisor_mmio_dispatch(const struct zvisor_vm *vm, struct zvisor_mmio_access *
 	uint32_t permission;
 	int ret;
 
-	if (vm == NULL || vm->config == NULL || access == NULL ||
-	    access->vcpu == NULL || access->vcpu->vm != vm ||
-	    !mmio_width_valid(access->width)) {
+	if (!mmio_width_valid(access->width)) {
 		return -EINVAL;
 	}
 	if (!zvisor_vm_operation_begin(vm)) {
