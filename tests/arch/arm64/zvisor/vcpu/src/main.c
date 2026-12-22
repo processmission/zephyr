@@ -979,6 +979,11 @@ ZTEST(arm64_vcpu, test_guest_fp_context_round_trip)
 	fp_state_fill(guest_entry, 0x2000300040005000ULL);
 	guest_entry->fpsr = 0x10000001U;
 	guest_entry->fpcr = 0x02800000U;
+	if (IS_ENABLED(CONFIG_CACHE_MANAGEMENT)) {
+		zassert_ok(sys_cache_data_flush_range(
+			arm64_test_fp_guest_page,
+			sizeof(arm64_test_fp_guest_page)));
+	}
 	caller_fpcr = read_sysreg(fpcr);
 	caller_fpsr = read_sysreg(fpsr);
 
@@ -1000,6 +1005,11 @@ ZTEST(arm64_vcpu, test_guest_fp_context_round_trip)
 	zassert_true(attempts < 16U, "Guest did not reach its HVC");
 	zassert_equal(ctx.exit.type, ARM64_VCPU_EXIT_SYNC);
 	zassert_equal(GET_ESR_EC(ctx.exit.esr), ARM64_ESR_EC_HVC64);
+	if (IS_ENABLED(CONFIG_CACHE_MANAGEMENT)) {
+		zassert_ok(sys_cache_data_invd_range(
+			arm64_test_fp_guest_page,
+			sizeof(arm64_test_fp_guest_page)));
+	}
 	fp_state_from_guest(&saved, &ctx.fp);
 	fp_state_assert_equal(guest_entry, dump, "guest exit state");
 	fp_state_assert_equal(&saved, dump, "saved guest state");
@@ -1023,6 +1033,11 @@ ZTEST(arm64_vcpu, test_guest_fp_context_round_trip)
 	zassert_true(attempts < 16U, "Guest did not reach its HVC");
 	zassert_equal(ctx.exit.type, ARM64_VCPU_EXIT_SYNC);
 	zassert_equal(GET_ESR_EC(ctx.exit.esr), ARM64_ESR_EC_HVC64);
+	if (IS_ENABLED(CONFIG_CACHE_MANAGEMENT)) {
+		zassert_ok(sys_cache_data_invd_range(
+			arm64_test_fp_guest_page,
+			sizeof(arm64_test_fp_guest_page)));
+	}
 	fp_state_assert_equal(guest_entry, dump_restored, "guest restore");
 	fp_state_from_guest(&saved, &ctx.fp);
 	fp_state_assert_equal(guest_entry, &saved, "guest saved state");
