@@ -9,9 +9,6 @@
 
 int zvisor_vaddr_region_hpa_get(const struct zvisor_vaddr_region *region, uint64_t *hpa)
 {
-	if (region == NULL || hpa == NULL) {
-		return -EINVAL;
-	}
 	if (region->vdev_window != NULL) {
 		return -ENOTSUP;
 	}
@@ -26,13 +23,8 @@ int zvisor_vaddr_lookup(const struct zvisor_vaddr *vaddr, uint64_t gpa,
 			const struct zvisor_vaddr_region **region,
 			uint64_t *offset)
 {
-	const struct zvisor_vaddr_config *config;
+	const struct zvisor_vaddr_config *config = vaddr->config;
 
-	if (vaddr == NULL || vaddr->config == NULL || region == NULL ||
-	    offset == NULL) {
-		return -EINVAL;
-	}
-	config = vaddr->config;
 	for (size_t i = 0U; i < config->region_count; i++) {
 		uint64_t end;
 		int ret = zvisor_range_end(config->regions[i].guest.base,

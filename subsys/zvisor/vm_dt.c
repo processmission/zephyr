@@ -86,11 +86,13 @@ BUILD_ASSERT((ZVISOR_GENERATED_IVSHMEM_FLAT_COUNT == 0) ||
 		__VA_ARGS__                                                                        \
 	}
 
-#define ZVISOR_DT_VDEV_CONFIG(irq_val, prio_val, edge_val, group_val)                              \
+#define ZVISOR_DT_VDEV_CONFIG(has_irq_val, irq_type_val, irq_val, prio_val, flags_val, group_val)  \
 	{                                                                                          \
+		.irq_type = (irq_type_val),                                                        \
 		.irq = (irq_val),                                                                  \
 		.irq_priority = (prio_val),                                                        \
-		.irq_edge = (edge_val),                                                            \
+		.irq_flags = (flags_val),                                                          \
+		.has_irq = (has_irq_val),                                                          \
 		.group_id = (group_val),                                                           \
 	}
 
@@ -127,9 +129,12 @@ BUILD_ASSERT((ZVISOR_GENERATED_IVSHMEM_FLAT_COUNT == 0) ||
 		__VA_ARGS__                                                                        \
 	}
 
-#define ZVISOR_DT_PASSTHROUGH(host_irq_val, guest_irq_val, prio_val)                               \
+#define ZVISOR_DT_PASSTHROUGH(host_type_val, host_irq_val, guest_type_val, guest_irq_val,          \
+			      prio_val)                                                            \
 	{                                                                                          \
+		.host_irq_type = (host_type_val),                                                  \
 		.host_irq = (host_irq_val),                                                        \
+		.guest_irq_type = (guest_type_val),                                                \
 		.guest_irq = (guest_irq_val),                                                      \
 		.priority = (prio_val),                                                            \
 	}

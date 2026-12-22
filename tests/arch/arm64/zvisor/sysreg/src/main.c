@@ -76,17 +76,18 @@ static void irq_dispatch_abort_victim_entry(void *p1, void *p2, void *p3)
 	/*
 	 * This thread is aborted while holding the mask, so use the
 	 * architecture lock instead of irq_lock(): on SMP the latter is a
-	 * global lock and would remain owned by a dead thread. The SPI is
-	 * routed to this PE, which makes a local mask sufficient to keep the
-	 * pending interrupt from entering through the vector table.
+	 * global lock and would remain owned by a dead thread. Acquire the
+	 * local mask before reading MPIDR and programming GICD_IROUTER so the
+	 * thread cannot migrate and the SPI is routed strictly to this PE
+	 * (MPIDR_TO_CORE clears bit 31, avoiding 1-of-N routing).
 	 */
+	key = arch_irq_lock();
 	sys_write8(0U, GIC_DIST_BASE + 0x400U + IRQ_DISPATCH_ABORT_IRQ);
-	sys_write64(read_mpidr_el1(),
+	sys_write64(MPIDR_TO_CORE(read_mpidr_el1()),
 		    GIC_DIST_BASE + 0x6000U + IRQ_DISPATCH_ABORT_IRQ * 8U);
 	sys_write32(BIT(bit), GIC_DIST_BASE + 0x280U + (word + 1U) * 4U);
-	irq_enable(IRQ_DISPATCH_ABORT_IRQ);
-
-	key = arch_irq_lock();
+	sys_write32(BIT(bit), GIC_DIST_BASE + 0x100U + (word + 1U) * 4U);
+	barrier_dsync_fence_full();
 	sys_write32(BIT(bit),
 		    GIC_DIST_BASE + 0x200U + (word + 1U) * 4U);
 	barrier_dsync_fence_full();
@@ -327,13 +328,13 @@ ZTEST(zvisor_sysreg, test_irq_dispatch_returns_with_caller_state)
 		    &irq_dispatch_test_cookie, 0);
 	irq_enable(IRQ_DISPATCH_TEST_IRQ);
 
-	/* Route the otherwise unused SPI to this PE at the highest priority. */
+	/* Route the otherwise unused SPI strictly to this PE at highest priority. */
+	key = irq_lock();
 	sys_write8(0U, GIC_DIST_BASE + 0x400U + IRQ_DISPATCH_TEST_IRQ);
-	sys_write64(read_mpidr_el1(),
+	sys_write64(MPIDR_TO_CORE(read_mpidr_el1()),
 		    GIC_DIST_BASE + 0x6000U + IRQ_DISPATCH_TEST_IRQ * 8U);
 	sys_write32(BIT(bit), GIC_DIST_BASE + 0x100U + (word + 1U) * 4U);
-
-	key = irq_lock();
+	barrier_dsync_fence_full();
 	sys_write32(BIT(bit), GIC_DIST_BASE + 0x200U + (word + 1U) * 4U);
 	barrier_dsync_fence_full();
 	barrier_isync_fence_full();

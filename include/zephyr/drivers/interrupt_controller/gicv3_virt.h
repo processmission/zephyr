@@ -211,13 +211,13 @@ void gicv3_virt_set_ppi_pending(struct gicv3_virt_state *gic,
  * vCPU resident on another PE cannot be observed from here, because ARMv8
  * provides no cross-PE access to those registers.
  *
- * @param gic Virtual GIC instance to inspect.
+ * @param gic Nonnull virtual GIC instance to inspect.
  * @param cpu vCPU index whose interface and private state are checked.
  * @param intid Virtual interrupt ID to query.
- * @param active Destination for the observed active state.
+ * @param active Nonnull destination for the observed active state.
  *
  * @retval 0 The state was read and stored in @p active.
- * @retval -EINVAL NULL argument or out-of-range CPU or INTID.
+ * @retval -EINVAL Out-of-range CPU or INTID.
  * @retval -EBUSY The vCPU is resident on another PE.
  */
 int gicv3_virt_irq_is_active(struct gicv3_virt_state *gic,
@@ -234,7 +234,7 @@ int gicv3_virt_irq_is_active(struct gicv3_virt_state *gic,
  * resident may have hardware list registers that are newer than the shadow;
  * call gicv3_virt_cpuif_save() before querying such a vCPU.
  *
- * @param gic Virtual GIC instance to inspect.
+ * @param gic Nonnull virtual GIC instance to inspect.
  * @param cpu vCPU index whose interface and private state are checked.
  *
  * @retval true A deliverable interrupt is pending for @p cpu.
@@ -255,11 +255,11 @@ int gicv3_virt_irq_set_level(struct gicv3_virt_state *gic,
  * delivered once the Guest enables it. An instance that is already pending
  * in a list register absorbs the new one.
  *
- * @param gic Virtual GIC instance owning the virtual SPI.
+ * @param gic Nonnull virtual GIC instance owning the virtual SPI.
  * @param irq Virtual SPI identifier.
  *
  * @retval 0 The SPI is pending.
- * @retval -EINVAL NULL @p gic, or @p irq is not a virtual SPI of @p gic.
+ * @retval -EINVAL @p irq is not a virtual SPI of @p gic.
  */
 int gicv3_virt_irq_set_pending(struct gicv3_virt_state *gic, uint32_t irq);
 
@@ -385,13 +385,13 @@ enum gicv3_virt_sysreg {
  * The value comes from the shadow CPU-interface state.  A resident vCPU keeps
  * the authoritative values in hardware, so it must be saved before reading.
  *
- * @param gic Virtual GIC instance.
+ * @param gic Nonnull virtual GIC instance.
  * @param cpu vCPU whose CPU-interface state is read.
  * @param reg Register to read.
- * @param value Receives the shadow register value.
+ * @param value Nonnull destination for the shadow register value.
  *
  * @retval 0 The read succeeded.
- * @retval -EINVAL Invalid instance, vCPU or register.
+ * @retval -EINVAL Invalid vCPU or register.
  * @retval -EBUSY The vCPU is resident, so the shadow copy is stale.
  */
 int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
@@ -400,13 +400,13 @@ int gicv3_virt_sysreg_read(struct gicv3_virt_state *gic, uint32_t cpu,
 /**
  * @brief Emulate a write to a common CPU-interface register.
  *
- * @param gic Virtual GIC instance.
+ * @param gic Nonnull virtual GIC instance.
  * @param cpu vCPU whose CPU-interface state is written.
  * @param reg Register to write.
  * @param value Value to write.
  *
  * @retval 0 The write was accepted.
- * @retval -EINVAL Invalid instance, vCPU or register.
+ * @retval -EINVAL Invalid vCPU or register.
  * @retval -EBUSY The vCPU is resident, so a shadow write would be lost when
  *         the live hardware state is saved.
  */
@@ -416,14 +416,14 @@ int gicv3_virt_sysreg_write(struct gicv3_virt_state *gic, uint32_t cpu,
 /**
  * @brief Emulate a common register trap on a saved or locally loaded interface.
  *
- * @param gic Virtual GIC instance.
+ * @param gic Nonnull virtual GIC instance.
  * @param cpu vCPU that took the trap.
  * @param reg Trapped common register.
  * @param read True for a read, false for a write.
- * @param[in,out] value Write operand or destination for the read result.
+ * @param[in,out] value Nonnull write operand or destination for the read result.
  *
  * @retval 0 The register access completed.
- * @retval -EINVAL Invalid instance, vCPU, register or value pointer.
+ * @retval -EINVAL Invalid vCPU or register.
  * @retval -EBUSY The resident interface is remote or common traps are disabled.
  */
 int gicv3_virt_sysreg_trap(struct gicv3_virt_state *gic, uint32_t cpu,

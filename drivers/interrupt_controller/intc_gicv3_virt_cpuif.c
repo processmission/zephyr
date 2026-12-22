@@ -313,8 +313,7 @@ int gicv3_cpuif_state_init(struct gicv3_cpuif_state *state,
 	uint32_t pribits;
 	int ret;
 
-	if ((state == NULL) ||
-	    (maintenance_irq < (uint32_t)GIC_PPI_INT_BASE) ||
+	if ((maintenance_irq < (uint32_t)GIC_PPI_INT_BASE) ||
 	    (maintenance_irq >= (uint32_t)GIC_SPI_INT_BASE)) {
 		return -EINVAL;
 	}
@@ -483,10 +482,6 @@ static void restore_host(const struct gicv3_host_state *host)
 int gicv3_cpuif_irq_is_active_lr(const struct gicv3_cpuif_state *state,
 				 uint32_t intid, bool *active)
 {
-	if ((state == NULL) || (active == NULL)) {
-		return -EINVAL;
-	}
-
 	/*
 	 * ICH_LRn_EL2 is banked per PE and has no cross-PE read access. A
 	 * remote resident vCPU owns the live registers; its saved copy is
@@ -1284,16 +1279,15 @@ static int sysreg_write(struct gicv3_cpuif_state *state,
 static int cpuif_sysreg(struct gicv3_virt_state *gic, uint32_t cpu, enum gicv3_virt_sysreg reg,
 			bool read, uint64_t *value, bool trap)
 {
-	struct gicv3_state *gic_state;
+	struct gicv3_state *gic_state = gicv3_data(gic);
 	struct gicv3_cpuif_state *state;
 	k_spinlock_key_t key;
 	bool apr = reg >= GICV3_VIRT_SYSREG_ICC_AP0R0 && reg <= GICV3_VIRT_SYSREG_ICC_AP1R3;
 	int ret;
 
-	if (gic == NULL || value == NULL || (size_t)cpu >= gicv3_data(gic)->cpu_count) {
+	if ((size_t)cpu >= gic_state->cpu_count) {
 		return -EINVAL;
 	}
-	gic_state = gicv3_data(gic);
 	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
 	key = k_spin_lock(&gic_state->lock);
 	if (state->resident) {
@@ -1368,7 +1362,7 @@ bool gicv3_virt_cpu_has_pending(struct gicv3_virt_state *gic, uint32_t cpu)
 {
 	struct gicv3_cpu_state *cpu_state;
 	struct gicv3_cpuif_state *state;
-	struct gicv3_state *gic_state;
+	struct gicv3_state *gic_state = gicv3_data(gic);
 	k_spinlock_key_t key;
 	uint8_t limit;
 	uint32_t selected;
@@ -1379,11 +1373,10 @@ bool gicv3_virt_cpu_has_pending(struct gicv3_virt_state *gic, uint32_t cpu)
 	 * distributor state. A resident vCPU must be saved first for the
 	 * shadow to match the hardware list registers.
 	 */
-	if ((gic == NULL) || ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((size_t)cpu >= gic_state->cpu_count) {
 		return false;
 	}
 
-	gic_state = gicv3_data(gic);
 	key = k_spin_lock(&gic_state->lock);
 	if (!gic_state->lifecycle ||
 	    ((gic_state->gicd_ctlr & GICV3_VIRT_DISTRIBUTOR_ENABLE) == 0U)) {
@@ -1435,7 +1428,7 @@ int gicv3_virt_cpuif_load(
 	struct gicv3_virt_cpuif_host_state *host)
 {
 	struct gicv3_host_state *host_state;
-	struct gicv3_state *gic_state;
+	struct gicv3_state *gic_state = gicv3_data(gic);
 	struct gicv3_cpuif_state *state;
 	struct gicv3_pe_state *pe;
 	k_spinlock_key_t key;
@@ -1443,12 +1436,10 @@ int gicv3_virt_cpuif_load(
 	uint32_t phys_cpu;
 	int ret;
 
-	if ((gic == NULL) || (host == NULL) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((size_t)cpu >= gic_state->cpu_count) {
 		return -EINVAL;
 	}
 
-	gic_state = gicv3_data(gic);
 	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
 	host_state = gicv3_cpuif_host_data(host);
 	key = k_spin_lock(&gic_state->lock);
@@ -1546,7 +1537,7 @@ static int cpuif_update(struct gicv3_virt_state *gic, uint32_t cpu,
 			uint32_t *cleared_ppis, uint64_t *released_spis, bool refill)
 {
 	const struct gicv3_host_state *host_state;
-	struct gicv3_state *gic_state;
+	struct gicv3_state *gic_state = gicv3_data(gic);
 	struct gicv3_cpuif_state *state;
 	k_spinlock_key_t key;
 
@@ -1554,12 +1545,10 @@ static int cpuif_update(struct gicv3_virt_state *gic, uint32_t cpu,
 		*released_spis = 0ULL;
 	}
 
-	if ((gic == NULL) || (host == NULL) ||
-	    ((size_t)cpu >= gicv3_data(gic)->cpu_count)) {
+	if ((size_t)cpu >= gic_state->cpu_count) {
 		return -EINVAL;
 	}
 
-	gic_state = gicv3_data(gic);
 	state = &gicv3_cpu_data(gic_state, cpu)->cpuif;
 	host_state = gicv3_cpuif_host_data_const(host);
 	key = k_spin_lock(&gic_state->lock);
@@ -1745,14 +1734,10 @@ int gicv3_virt_cpuif_refill_resident(struct gicv3_virt_state *gic, uint32_t cpu,
 
 uint32_t gicv3_virt_cpuif_hw_lr_mask(struct gicv3_virt_state *gic, uint32_t cpu)
 {
-	const struct gicv3_state *gic_state;
+	const struct gicv3_state *gic_state = gicv3_data(gic);
 	const struct gicv3_cpuif_state *state;
 	uint32_t mask = 0U;
 
-	if (gic == NULL) {
-		return 0U;
-	}
-	gic_state = gicv3_data(gic);
 	if ((size_t)cpu >= gic_state->cpu_count) {
 		return 0U;
 	}

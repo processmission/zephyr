@@ -16,9 +16,6 @@ LOG_MODULE_REGISTER(zvisor_vcpu, CONFIG_ZVISOR_VCPU_LOG_LEVEL);
 const struct zvisor_vcpu *zvisor_vcpu_get_by_id(const struct zvisor_vm *vm,
 						 uint64_t id)
 {
-	if (vm == NULL) {
-		return NULL;
-	}
 	for (size_t i = 0U; i < vm->config->vcpu_count; i++) {
 		if (vm->config->vcpus[i].config->id == id) {
 			return &vm->config->vcpus[i];
@@ -144,15 +141,11 @@ int zvisor_vcpu_power_on(const struct zvisor_vcpu *vcpu,
 {
 	struct zvisor_vcpu_boot prepared = {0};
 	const struct zvisor_vaddr_region *region;
-	const struct zvisor_vm *vm;
+	const struct zvisor_vm *vm = vcpu->vm;
 	k_spinlock_key_t key;
 	uint64_t offset;
 	int ret;
 
-	if (vcpu == NULL || boot == NULL) {
-		return -EINVAL;
-	}
-	vm = vcpu->vm;
 	ret = zvisor_vaddr_lookup(vm->config->vaddr, boot->entry_gpa,
 					&region, &offset);
 	if (ret != 0 || region->type != ZVISOR_REGION_RAM ||
@@ -230,21 +223,12 @@ static void vcpu_power_off_locked(const struct zvisor_vcpu *vcpu)
 
 int zvisor_vcpu_run(const struct zvisor_vcpu *vcpu, enum zvisor_exit_reason *reason)
 {
-	struct zvisor_vcpu_data *data;
-	struct zvisor_vm_data *vm_data;
+	struct zvisor_vcpu_data *data = vcpu->data;
+	struct zvisor_vm_data *vm_data = vcpu->vm->data;
 	k_spinlock_key_t key;
 	int ret = 0;
 	bool log_cpu_off = false;
 	bool notify;
-
-	if (vcpu == NULL || reason == NULL) {
-		return -EINVAL;
-	}
-	if (vcpu->vm == NULL || vcpu->vm->data == NULL) {
-		return -ECANCELED;
-	}
-	data = vcpu->data;
-	vm_data = vcpu->vm->data;
 
 	key = k_spin_lock(&vm_data->lock);
 	if (vm_data->state != ZVISOR_VM_RUNNING || vm_data->stop_requested ||
@@ -296,9 +280,4 @@ void zvisor_vcpu_stop_request(const struct zvisor_vcpu *vcpu)
 	zvisor_vcpu_stop_locked(vcpu);
 	k_spin_unlock(&vcpu->vm->data->lock, key);
 	zvisor_arch_vm_stop_notify(vcpu->vm);
-}
-
-void zvisor_vcpu_thread_exit(const struct zvisor_vcpu *vcpu)
-{
-	zvisor_vcpu_stop_request(vcpu);
 }

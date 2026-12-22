@@ -14,7 +14,7 @@ if(NOT DEFINED DEFAULT_IMAGE)
   message(FATAL_ERROR "zvisor_sysbuild.cmake must be included from a Sysbuild sysbuild.cmake")
 endif()
 
-# Restore ZVisor-managed cache entries from the previous configure before
+# Restore cache entries managed by ZVisor from the previous configure before
 # clearing the Guest list so removed Guests leave no stale overrides behind.
 set(_zvisor_prev_guests "$CACHE{ZVISOR_SYSBUILD_MANAGED_GUESTS}")
 foreach(_zvisor_prev IN LISTS _zvisor_prev_guests)
@@ -111,7 +111,7 @@ function(zvisor_sysbuild_watch_dts)
     endforeach()
   endforeach()
   list(APPEND inputs "${ZEPHYR_BASE}/scripts/dts/gen_edt.py")
-  foreach(script split extract validate zvisorlib)
+  foreach(script split extract host_dt validate zvisorlib)
     list(APPEND inputs "${ZEPHYR_BASE}/scripts/zvisor/dts/${script}.py")
   endforeach()
   file(GLOB bindings CONFIGURE_DEPENDS "${ZEPHYR_BASE}/dts/bindings/zvisor/*.yaml")
@@ -186,7 +186,7 @@ endfunction()
 #
 # Build the Zephyr application in SOURCE_DIR as the Guest image of VMs
 # VM_IDS. The Guest uses its board DTS, application overlays and prj.conf.
-# CONF_FILES and OVERLAY_FILES precede the corresponding user-supplied files.
+# CONF_FILES and OVERLAY_FILES precede the corresponding user supplied files.
 # Relative paths are relative to APP_DIR.
 function(zvisor_sysbuild_add_guest)
   cmake_parse_arguments(PARSE_ARGV 0 arg "" "APPLICATION;SOURCE_DIR;BOARD;ALIGNMENT"

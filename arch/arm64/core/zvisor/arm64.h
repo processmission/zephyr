@@ -203,11 +203,10 @@ int zvisor_arm64_trap_decode(struct arm64_vcpu_context *ctx,
  * Accepts a single EL1 write of ``UINT64_MAX`` to ``CNTP_CVAL_EL0`` while
  * @p pending is true, advances @p ctx->pc, and clears @p pending.
  *
- * @param[in,out] ctx Captured vCPU context from the latest exit.
- * @param[in,out] pending Flag tracking whether bootstrap disarm is still expected.
+ * @param[in,out] ctx Nonnull captured vCPU context from the latest exit.
+ * @param[in,out] pending Nonnull flag tracking whether bootstrap disarm is still expected.
  *
  * @retval 0 The bootstrap timer disarm write was consumed.
- * @retval -EINVAL @p ctx or @p pending is NULL.
  * @retval -EALREADY Bootstrap disarm was already consumed.
  * @retval -ENOTSUP The exit is not the expected ``CNTP_CVAL_EL0`` write.
  * @retval -ERANGE Guest PC cannot advance without overflowing.

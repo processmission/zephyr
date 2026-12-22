@@ -41,7 +41,7 @@ struct zvisor_vm;
 /**
  * @brief VM lifecycle state.
  *
- * Value 0 is reserved so a zero-initialized @ref zvisor_vm_status cannot alias
+ * Value 0 is reserved so a zeroed @ref zvisor_vm_status cannot alias
  * a valid lifecycle state.
  *
  * System initialization loads accepted VMs into @ref ZVISOR_VM_DEFINED.
@@ -82,7 +82,7 @@ struct zvisor_vm_status {
 /**
  * @brief Callback used to enumerate VMs.
  *
- * Return 0 to continue enumeration or any non-zero value to stop immediately
+ * Return 0 to continue enumeration or any nonzero value to stop immediately
  * and propagate that value from zvisor_vm_foreach(). Positive values are
  * recommended for early stop (such as a search match) and negative errno
  * values for errors.
@@ -90,7 +90,7 @@ struct zvisor_vm_status {
  * @param vm Current VM handle.
  * @param user_data Opaque argument passed to zvisor_vm_foreach().
  *
- * @return 0 to continue iteration, or a non-zero value to stop and return it.
+ * @return 0 to continue iteration, or a nonzero value to stop and return it.
  */
 typedef int (*zvisor_vm_foreach_cb_t)(const struct zvisor_vm *vm,
 				      void *user_data);
@@ -112,12 +112,12 @@ typedef int (*zvisor_vm_foreach_cb_t)(const struct zvisor_vm *vm,
  * create or start is destroyed and skipped while remaining VMs continue.
  * In that case this function still returns 0 as long as at least one VM
  * started and every failed VM's cleanup succeeded; inspect individual VMs
- * with zvisor_vm_status_get() to detect partial auto-start failures.
+ * with zvisor_vm_status_get() to detect partial autostart failures.
  *
  * @isr_ok
  *
  * @return Negative errno recorded when system initialization failed, when
- *         auto-start cleanup failed, or when every VM failed to auto-start.
+ *         autostart cleanup failed, or when every VM failed to autostart.
  * @retval 0 System initialization succeeded (and, if
  *         @kconfig{CONFIG_ZVISOR_AUTO_START} is enabled, at least one VM
  *         started without a cleanup failure, or the VM set is empty).
@@ -154,19 +154,19 @@ const struct zvisor_vm *zvisor_vm_get_by_id(uint32_t id);
 /**
  * @brief Iterate over all VMs accepted by ZVisor.
  *
- * Enumeration is read-only and becomes available once ZVisor system
+ * Enumeration is read only and becomes available once ZVisor system
  * initialization finishes. An empty VM set succeeds with zero callbacks.
- * Iteration stops immediately when @p cb returns a non-zero value, and that
+ * Iteration stops immediately when @p cb returns a nonzero value, and that
  * value is returned to the caller. No internal locks are held while invoking
  * @p cb, so the callback may save VM handles or call lifecycle APIs from
  * thread context.
  *
- * @isr_ok Provided @p cb is ISR-safe and non-blocking.
+ * @isr_ok Provided @p cb is ISR safe and nonblocking.
  *
  * @param cb Callback invoked for each accepted VM.
  * @param user_data Opaque argument passed to @p cb.
  *
- * @return Non-zero value returned by @p cb to stop iteration early, or a
+ * @return Nonzero value returned by @p cb to stop iteration early, or a
  *         negative errno that kept ZVisor from initializing the VM set.
  * @retval 0 The callback returned 0 for every accepted VM.
  * @retval -EINVAL @p cb is NULL.
@@ -200,7 +200,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
  * @brief Allocate a VM's runtime resources and load its Guest image.
  *
  * Must be called from thread context. Lifecycle operations are serialized per
- * VM with an internal mutex and may wait for an in-progress lifecycle
+ * VM with an internal mutex and may wait for an ongoing lifecycle
  * transition on the same VM to complete.
  *
  * On failure, ZVisor rolls back allocated resources and returns the VM to
@@ -216,7 +216,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
  * @retval -ENODEV @p vm is not initialized or a virtual device is unavailable.
  * @retval -EALREADY The VM is not in @ref ZVISOR_VM_DEFINED.
  * @retval -EACCES The payload cannot be loaded into private RAM.
- * @retval -ENOSPC Stage-2 table or virtual interrupt capacity is exhausted.
+ * @retval -ENOSPC Stage 2 table or virtual interrupt capacity is exhausted.
  * @retval -EEXIST A vCPU thread slot is already assigned.
  * @retval -EBUSY A physical interrupt route or vCPU thread is in use.
  * @retval -ENOTSUP The architecture backend does not support the request.
@@ -229,7 +229,7 @@ int zvisor_vm_create(const struct zvisor_vm *vm);
  * @brief Start a VM's vCPU threads.
  *
  * Must be called from thread context. Lifecycle operations are serialized per
- * VM with an internal mutex and may wait for an in-progress lifecycle
+ * VM with an internal mutex and may wait for an ongoing lifecycle
  * transition on the same VM to complete. A @ref ZVISOR_VM_STOPPED VM is
  * rebuilt from its embedded image before entry: private RAM and payload are
  * restored, architecture, timer and device state are reset, and secondary
@@ -244,7 +244,7 @@ int zvisor_vm_create(const struct zvisor_vm *vm);
  * @retval -EACCES The payload cannot be loaded into private RAM.
  * @retval -EALREADY The VM is already @ref ZVISOR_VM_RUNNING.
  * @retval -EBUSY A vCPU is not offline or is still stopping, or Guest CPUs
- *         remain owned by the Host after an aborted no-Host-CPU handoff.
+ *         remain owned by the Host after an aborted zero Host CPU handoff.
  * @retval -ENOTSUP The architecture backend does not support the request.
  * @retval -ERANGE A Guest or Host address cannot be represented.
  * @retval -EIO The VM is @ref ZVISOR_VM_FAULTED or has a latched fault (use
@@ -266,7 +266,7 @@ int zvisor_vm_start(const struct zvisor_vm *vm);
  * @param vm VM to stop.
  *
  * @retval 0 Guest execution and admitted operations have stopped cleanly.
- * @retval -EINVAL @p vm is NULL, configuration or Stage-2 state is invalid,
+ * @retval -EINVAL @p vm is NULL, configuration or Stage 2 state is invalid,
  *         or called from ISR context.
  * @retval -ENODEV @p vm is not initialized.
  * @retval -EIO The VM is @ref ZVISOR_VM_FAULTED or faulted while stopping;
@@ -287,7 +287,7 @@ int zvisor_vm_stop(const struct zvisor_vm *vm);
  * @param vm VM to reset.
  *
  * @retval 0 The VM is @ref ZVISOR_VM_READY.
- * @retval -EINVAL @p vm is NULL, configuration or Stage-2 state is invalid,
+ * @retval -EINVAL @p vm is NULL, configuration or Stage 2 state is invalid,
  *         or called from ISR context.
  * @retval -ENODEV @p vm is not initialized.
  * @retval -EPERM The VM is @ref ZVISOR_VM_DEFINED; call zvisor_vm_create() first.

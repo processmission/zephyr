@@ -60,9 +60,6 @@ static int ivshmem_flat_create(const struct zvisor_vm *vm,
 	    vdev->config == NULL || vm->config->id > UINT16_MAX) {
 		return -EINVAL;
 	}
-	if (vdev->config->irq != 0U && !vdev->config->irq_edge) {
-		return -EINVAL;
-	}
 	if (vm->config->vaddr != NULL && vm->config->vaddr->config != NULL) {
 		const struct zvisor_vaddr_config *vaddr = vm->config->vaddr->config;
 
@@ -162,7 +159,7 @@ static void ivshmem_flat_ring_doorbell(const struct ivshmem_flat_instance *src,
 		    cand->peer_id != target_peer) {
 			continue;
 		}
-		if (cand->vdev->config->irq != 0U) {
+		if (cand->vdev->config->has_irq) {
 			target = cand;
 			target_vm = cand->vm;
 			admitted = zvisor_vm_operation_begin(target_vm);

@@ -5,9 +5,9 @@
 # Zephyr's zephyr_image_info.h and export its entry GPA and boot arguments as
 # absolute linker symbols.
 #
-# Full uint64 values are represented as "hi:lo" pairs of 32-bit unsigned
+# Full uint64 values are represented as "hi:lo" pairs of 32 bit unsigned
 # integers (0..4294967295) so all math(EXPR) and comparison operations stay
-# exact within 33 bits without signed-64 overflow or IEEE 754 double rounding.
+# exact within 33 bits without signed 64 bit overflow or IEEE 754 double rounding.
 
 # Script mode sets no policy version: keep quoted if() arguments from being
 # dereferenced again as variable names.
@@ -16,7 +16,7 @@ cmake_policy(SET CMP0054 NEW)
 set(_zvisor_u32_base 4294967296)
 set(_zvisor_u64_zero "0:0")
 set(_zvisor_u64_one "0:1")
-set(_zvisor_schema_version "10")
+set(_zvisor_schema_version "12")
 
 function(_zvisor_fail message)
   if(NOT "${SYMBOL_PREFIX}" STREQUAL "")
@@ -50,7 +50,7 @@ function(_zvisor_u64_parse out value context)
     if(length EQUAL 20 AND value STRGREATER "18446744073709551615")
       _zvisor_fail("${context}: '${value}' is not a uint64 value")
     endif()
-    # Convert base-10 string in 9-digit chunks (10^9 < 2^30) so all products stay < 2^62.
+    # Convert base 10 string in 9 digit chunks (10^9 < 2^30) so all products stay < 2^62.
     set(hi 0)
     set(lo 0)
     set(pos 0)
@@ -161,7 +161,7 @@ function(_zvisor_u64_hex out val)
   endif()
 endfunction()
 
-# Validate non-empty half-open uint64 range [start, start + size) and return its
+# Validate nonempty half open uint64 range [start, start + size) and return its
 # inclusive end address (start + size - 1), supporting ranges up to 2^64.
 function(_zvisor_check_range out_last start size context)
   if("${size}" STREQUAL "${_zvisor_u64_zero}")

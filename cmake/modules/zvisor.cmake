@@ -139,7 +139,7 @@ endfunction()
 # Usage:
 #   zvisor_add_image(TARGET <target> NAME <name> INFO_HEADER <file> BIN <file>
 #                    [ALIGNMENT <pow2>] [SECTION <section>]
-#                    [DEPENDS <target-or-file>...])
+#                    [DEPENDS <target_or_file>...])
 #
 # Register Guest image <name> on <target> for zvisor_bind_vm(). INFO_HEADER is
 # the zephyr_image_info.h generated for BIN. DEPENDS names the targets or files
@@ -334,7 +334,7 @@ function(_zvisor_embed_vm_images target resources)
   set(dir "${ZEPHYR_BINARY_DIR}/zvisor/images/${target}")
   set(scripts "${ZEPHYR_BASE}/scripts/zvisor")
   set(entry_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/zvisor_gen_entry.cmake")
-  set(checker "${scripts}/dts/validate.py")
+  set(checker "${scripts}/dts/check_guest.py")
   set(entries)
   set(inputs)
   get_property(images TARGET "${target}" PROPERTY ZVISOR_IMAGES)
@@ -382,7 +382,8 @@ function(_zvisor_embed_vm_images target resources)
                   ${shared_options}
         )
         set(check_deps "${checker}" "${edt}" "${guest_dir}/.config"
-                       "${scripts}/dts/extract.py" "${scripts}/dts/zvisorlib.py"
+                       "${scripts}/dts/host_dt.py" "${scripts}/dts/zvisorlib.py"
+                       "${ZEPHYR_BASE}/dts/bindings/zvisor/zephyr,zvisor-vm.yaml"
         )
       endif()
 

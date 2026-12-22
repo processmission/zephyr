@@ -41,9 +41,9 @@ properties:
 
   zephyr,zvisor-boot-cpu:
     type: int
+    default: 0
     description: |
-      reg value of the Guest vCPU started when the VM boots. Defaults to 0 when
-      omitted.
+      reg value of the Guest vCPU started when the VM boots.
 
   zephyr,zvisor-memory:
     type: phandles

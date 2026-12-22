@@ -107,8 +107,7 @@ int zvisor_vm_status_get(const struct zvisor_vm *vm,
 {
 	k_spinlock_key_t key;
 
-	if (vm == NULL || vm->config == NULL || vm->data == NULL ||
-	    status == NULL) {
+	if (vm == NULL || status == NULL) {
 		return -EINVAL;
 	}
 	if (!zvisor_vm_is_initialized(vm)) {
@@ -127,7 +126,7 @@ int zvisor_vm_fault_wait(const struct zvisor_vm *vm, k_timeout_t timeout)
 {
 	uint32_t events;
 
-	if (vm == NULL || vm->data == NULL) {
+	if (vm == NULL) {
 		return -EINVAL;
 	}
 	if (k_is_in_isr() && !K_TIMEOUT_EQ(timeout, K_NO_WAIT)) {
@@ -153,9 +152,6 @@ bool zvisor_vm_fault_pending(const struct zvisor_vm *vm)
 	k_spinlock_key_t key;
 	bool pending;
 
-	if (vm == NULL || vm->data == NULL) {
-		return false;
-	}
 	key = k_spin_lock(&vm->data->lock);
 	pending = vm->data->fault_pending;
 	k_spin_unlock(&vm->data->lock, key);
@@ -164,14 +160,10 @@ bool zvisor_vm_fault_pending(const struct zvisor_vm *vm)
 
 bool zvisor_vm_operation_begin(const struct zvisor_vm *vm)
 {
-	struct zvisor_vm_data *data;
+	struct zvisor_vm_data *data = vm->data;
 	k_spinlock_key_t key;
 	bool admitted = false;
 
-	if (vm == NULL || vm->data == NULL) {
-		return false;
-	}
-	data = vm->data;
 	key = k_spin_lock(&data->lock);
 	if (data->state == ZVISOR_VM_RUNNING && !data->stop_requested &&
 	    !data->fault_pending && data->active_ops < UINT32_MAX) {
@@ -184,14 +176,10 @@ bool zvisor_vm_operation_begin(const struct zvisor_vm *vm)
 
 void zvisor_vm_operation_end(const struct zvisor_vm *vm)
 {
-	struct zvisor_vm_data *data;
+	struct zvisor_vm_data *data = vm->data;
 	k_spinlock_key_t key;
 	bool notify = false;
 
-	if (vm == NULL || vm->data == NULL) {
-		return;
-	}
-	data = vm->data;
 	key = k_spin_lock(&data->lock);
 	if (data->active_ops != 0U) {
 		data->active_ops--;
@@ -205,14 +193,10 @@ void zvisor_vm_operation_end(const struct zvisor_vm *vm)
 
 uint32_t zvisor_vm_active_ops(const struct zvisor_vm *vm)
 {
-	struct zvisor_vm_data *data;
+	struct zvisor_vm_data *data = vm->data;
 	k_spinlock_key_t key;
 	uint32_t active;
 
-	if (vm == NULL || vm->data == NULL) {
-		return 0U;
-	}
-	data = vm->data;
 	key = k_spin_lock(&data->lock);
 	active = data->active_ops;
 	k_spin_unlock(&data->lock, key);
@@ -290,12 +274,8 @@ static int vm_cpu_mapping_ready(const struct zvisor_vm *vm)
 static int vm_validate_resources(const struct zvisor_vm *vm)
 {
 	const struct zvisor_vm_config *config = vm->config;
-	const struct zvisor_vaddr_config *vaddr;
+	const struct zvisor_vaddr_config *vaddr = config->vaddr->config;
 
-	if (config == NULL || config->vaddr == NULL || config->vaddr->config == NULL) {
-		return -EINVAL;
-	}
-	vaddr = config->vaddr->config;
 	for (size_t i = 0U; i < vaddr->region_count; i++) {
 		const struct zvisor_vaddr_region *region = &vaddr->regions[i];
 
@@ -332,14 +312,6 @@ static int vm_validate_resources(const struct zvisor_vm *vm)
 			}
 		}
 	}
-	for (size_t i = 0U; i < config->passthrough_count; i++) {
-		if (config->passthroughs[i].host_irq >= (uint32_t)CONFIG_NUM_IRQS) {
-			LOG_ERR("vm%" PRIu32 ": passthrough Host IRQ %" PRIu32
-				" exceeds CONFIG_NUM_IRQS",
-				config->id, config->passthroughs[i].host_irq);
-			return -EINVAL;
-		}
-	}
 	return 0;
 }
 
@@ -349,9 +321,6 @@ int zvisor_vm_prepare(const struct zvisor_vm *vm)
 	k_spinlock_key_t key;
 	int ret;
 
-	if (vm == NULL) {
-		return -EINVAL;
-	}
 	if (zvisor_vm_is_initialized(vm) &&
 	    zvisor_vm_state_get(vm) != ZVISOR_VM_DEFINED) {
 		return -EBUSY;
@@ -445,9 +414,6 @@ static int vm_control_internal(const struct zvisor_vm *vm,
 {
 	int ret;
 
-	if (vm == NULL || vm->data == NULL || k_is_in_isr()) {
-		return -EINVAL;
-	}
 	if (atomic_get(&vm->data->managed) == 0) {
 		return -ENODEV;
 	}
@@ -598,14 +564,10 @@ static int vm_destroy_locked(const struct zvisor_vm *vm)
 
 bool zvisor_vm_fault_request(const struct zvisor_vm *vm)
 {
-	struct zvisor_vm_data *data;
+	struct zvisor_vm_data *data = vm->data;
 	k_spinlock_key_t key;
 	bool latched = false;
 
-	if (vm == NULL || vm->data == NULL) {
-		return false;
-	}
-	data = vm->data;
 	key = k_spin_lock(&data->lock);
 	if (data->state == ZVISOR_VM_RUNNING && !data->fault_pending) {
 		data->fault_pending = true;
@@ -678,9 +640,6 @@ static int vm_fault_finish_timeout(const struct zvisor_vm *vm,
 	bool pending;
 	int ret;
 
-	if (vm == NULL || vm->data == NULL) {
-		return 0;
-	}
 	key = k_spin_lock(&vm->data->lock);
 	pending = vm->data->fault_pending &&
 		  vm->data->state == ZVISOR_VM_RUNNING;
@@ -931,15 +890,13 @@ static int vm_start_locked(const struct zvisor_vm *vm)
 bool zvisor_vm_power_request(const struct zvisor_vm *vm,
 			     enum zvisor_vm_power_action action)
 {
-	struct zvisor_vm_data *data;
+	struct zvisor_vm_data *data = vm->data;
 	k_spinlock_key_t key;
 	bool latched = false;
 
-	if (vm == NULL || vm->data == NULL ||
-	    (action != ZVISOR_VM_POWER_OFF && action != ZVISOR_VM_POWER_RESET)) {
+	if (action != ZVISOR_VM_POWER_OFF && action != ZVISOR_VM_POWER_RESET) {
 		return false;
 	}
-	data = vm->data;
 	key = k_spin_lock(&data->lock);
 	if (data->state == ZVISOR_VM_RUNNING && !data->stop_requested &&
 	    !data->fault_pending && data->power_action == ZVISOR_VM_POWER_NONE) {

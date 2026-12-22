@@ -14,7 +14,7 @@ from test_zvisorlib import REPO, resolve
 sys.path.insert(0, str(REPO / "scripts/dts/python-devicetree/src"))
 sys.path.insert(0, str(REPO / "scripts/zvisor/dts"))
 
-import validate  # noqa: E402
+import check_guest  # noqa: E402
 import zvisorlib  # noqa: E402
 from devicetree import edtlib  # noqa: E402
 
@@ -102,14 +102,20 @@ def example(tmp_path, app, guest_changes="", host_changes=""):
         pytest.param(
             MULTI_VM,
             "&gic { redistributor-stride = <0x40000>; };",
-            "redistributor",
+            "redistributor-stride",
             id="redistributor-stride",
         ),
         pytest.param(
             MULTI_VM,
             "&gic { redistributor-regions = <2>; };",
-            "redistributor",
+            "redistributor-regions",
             id="redistributor-regions",
+        ),
+        pytest.param(
+            MULTI_VM,
+            '&{/psci} { method = "smc"; };',
+            "method",
+            id="psci-method",
         ),
         pytest.param(
             MULTI_VM,
@@ -135,17 +141,17 @@ def example(tmp_path, app, guest_changes="", host_changes=""):
 def test_guest_overlay_mismatch(tmp_path, app, changes, error):
     resources, edt, settings = example(tmp_path, app, changes)
     with pytest.raises(ValueError, match=error):
-        validate.check_guest(edt, resources.vms[0], settings)
+        check_guest.check_guest(edt, resources.vms[0], settings)
 
 
 def test_guest_manual_cpu_start(tmp_path):
     resources, edt, settings = example(tmp_path, MULTI_VM)
     settings.pop("CONFIG_SMP")
-    validate.check_guest(edt, resources.vms[0], settings)
+    check_guest.check_guest(edt, resources.vms[0], settings)
 
     settings.pop("CONFIG_PM_CPU_OPS_PSCI")
     with pytest.raises(ValueError, match="CONFIG_PM_CPU_OPS_PSCI"):
-        validate.check_guest(edt, resources.vms[0], settings)
+        check_guest.check_guest(edt, resources.vms[0], settings)
 
 
 def test_guest_inherits_timebase(tmp_path):
@@ -153,9 +159,9 @@ def test_guest_inherits_timebase(tmp_path):
         tmp_path,
         MULTI_VM,
         "&{/cpus/cpu@1} { /delete-property/ timebase-frequency; };"
-        "&gic { redistributor-stride = <0x20000>; };",
+        "&gic { redistributor-stride = <0x20000>; redistributor-regions = <1>; };",
     )
-    validate.check_guest(edt, resources.vms[0], settings)
+    check_guest.check_guest(edt, resources.vms[0], settings)
 
 
 def test_explicit_binding_checks_each_vm(tmp_path):

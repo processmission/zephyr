@@ -18,8 +18,7 @@ static int zvisor_payload_size(const struct zvisor_payload *payload, size_t *siz
 	uintptr_t start;
 	uintptr_t end;
 
-	if (payload == NULL || size == NULL ||
-	    payload->start == NULL || payload->end == NULL) {
+	if (payload->start == NULL || payload->end == NULL) {
 		return -EINVAL;
 	}
 
@@ -45,17 +44,12 @@ static bool payload_region_fit(const struct zvisor_vaddr_region *region,
 
 int zvisor_payload_validate(const struct zvisor_vm *vm)
 {
-	const struct zvisor_vm_config *config;
+	const struct zvisor_vm_config *config = vm->config;
 	const struct zvisor_vaddr_region *region;
 	uint64_t offset;
 	size_t size;
 	int ret;
 
-	if (vm == NULL) {
-		return -EINVAL;
-	}
-
-	config = vm->config;
 	ret = zvisor_payload_size(&config->payload, &size);
 	if (ret != 0) {
 		LOG_ERR("vm%" PRIu32 ": payload bounds invalid (%d)",
@@ -92,12 +86,8 @@ int zvisor_payload_validate(const struct zvisor_vm *vm)
 
 int zvisor_private_ram_clear(const struct zvisor_vm *vm)
 {
-	const struct zvisor_vaddr_config *space;
+	const struct zvisor_vaddr_config *space = vm->config->vaddr->config;
 
-	if (vm == NULL) {
-		return -EINVAL;
-	}
-	space = vm->config->vaddr->config;
 	for (size_t i = 0U; i < space->region_count; i++) {
 		const struct zvisor_vaddr_region *region = &space->regions[i];
 		uint64_t remaining = region->guest.size;
@@ -136,17 +126,13 @@ int zvisor_private_ram_clear(const struct zvisor_vm *vm)
 
 int zvisor_payload_load(const struct zvisor_vm *vm, zvisor_payload_copy_t copy)
 {
-	const struct zvisor_vm_config *config;
+	const struct zvisor_vm_config *config = vm->config;
 	const struct zvisor_vaddr_region *region;
 	uint64_t offset;
 	uint64_t hpa = 0U;
 	size_t size;
 	int ret;
 
-	if (vm == NULL || copy == NULL) {
-		return -EINVAL;
-	}
-	config = vm->config;
 	ret = zvisor_payload_size(&config->payload, &size);
 	if (ret != 0) {
 		LOG_ERR("vm%" PRIu32 ": payload is missing, empty or has invalid bounds (%d)",

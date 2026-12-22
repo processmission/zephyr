@@ -555,6 +555,7 @@ def test_sysbuild_watches_host_devicetree_inputs(tmp_path):
         app / "input.dtsi",
         nested,
         REPO / "scripts/dts/gen_edt.py",
+        REPO / "scripts/zvisor/dts/host_dt.py",
         REPO / "scripts/zvisor/dts/validate.py",
         REPO / "dts/bindings/zvisor/zephyr,zvisor-vm.yaml",
     ):

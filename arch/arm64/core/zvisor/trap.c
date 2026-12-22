@@ -75,10 +75,6 @@ int zvisor_arm64_bootstrap_timer_exit(struct arm64_vcpu_context *ctx, bool *pend
 {
 	uint32_t rt;
 
-	if (ctx == NULL || pending == NULL) {
-		return -EINVAL;
-	}
-
 	if (!*pending) {
 		return -EALREADY;
 	}

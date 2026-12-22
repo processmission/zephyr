@@ -70,14 +70,14 @@ struct arm64_vcpu_session {
 /**
  * Initialize or reset an AArch64 vCPU context.
  *
- * @param ctx vCPU context to initialize.
- * @param stage2 Finalized Stage-2 translation context.
+ * @param ctx Nonnull vCPU context to initialize.
+ * @param stage2 Nonnull finalized Stage-2 translation context.
  * @param lcpu Logical Host CPU index assigned to run @p ctx.
  * @param vmpidr Virtual MPIDR_EL1 value exposed to the Guest.
  * @param entry_gpa Initial Guest physical entry address.
  *
  * @retval 0 vCPU context initialized.
- * @retval -EINVAL A required argument or Stage-2 context is invalid.
+ * @retval -EINVAL Stage-2 context is not finalized.
  * @retval -ERANGE The assigned logical CPU is outside the valid range.
  */
 int arm64_vcpu_init(struct arm64_vcpu_context *ctx,
@@ -167,13 +167,12 @@ int arm64_gic_sysreg_handle(struct arm64_vcpu_context *ctx,
  * Handles trapped ID registers, debug register resets, and GICv3 SGI
  * generation registers. Advances @p ctx->pc on success.
  *
- * @param[in,out] ctx Captured vCPU context from the latest exit.
+ * @param[in,out] ctx Nonnull captured vCPU context from the latest exit.
  * @param gic Optional virtual GIC CPU interface binding, or NULL.
  * @param[out] wake_cpus Optional bitmask of target vCPUs to wake on SGI writes;
  *             always cleared to 0 when non-NULL.
  *
  * @retval 0 The trapped system register access was emulated.
- * @retval -EINVAL @p ctx is NULL.
  * @retval -ENOTSUP The exit is not a supported system register trap.
  * @retval -ERANGE Guest PC cannot advance without overflowing.
  */
